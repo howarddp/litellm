@@ -274,7 +274,7 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
                 additional_args={"complete_input_dict": {}},
             )
             raw_response_json: Final = raw_response.json()
-            raw_response_json["created_at"] = _safe_convert_created_field(raw_response_json["created_at"])
+            raw_response_json["created_at"] = _safe_convert_created_field(raw_response_json.get("created_at"))
         except Exception:
             raise OpenAIError(message=raw_response.text, status_code=raw_response.status_code)
         raw_response_headers: Final = dict(raw_response.headers)
@@ -343,15 +343,28 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
         except Exception:
             verbose_logger.debug("Failed to coalesce error.code in parsed_chunk")
 
+        response_payload: Final = parsed_chunk.get("response")
+        normalized_chunk: Final = (
+            {
+                **parsed_chunk,
+                "response": {
+                    **response_payload,
+                    "created_at": _safe_convert_created_field(response_payload.get("created_at")),
+                },
+            }
+            if isinstance(response_payload, dict)
+            else parsed_chunk
+        )
+
         try:
-            return event_pydantic_model(**parsed_chunk)
+            return event_pydantic_model(**normalized_chunk)
         except ValidationError:
             verbose_logger.debug(
                 "Pydantic validation failed for %s with chunk %s, falling back to model_construct",
                 event_pydantic_model.__name__,
-                parsed_chunk,
+                normalized_chunk,
             )
-            return event_pydantic_model.model_construct(**parsed_chunk)
+            return event_pydantic_model.model_construct(**normalized_chunk)
 
     @staticmethod
     def parse_terminal_response_from_stream_chunks(all_chunks: list[str]) -> ResponsesAPIResponse | None:
@@ -652,7 +665,7 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
                 additional_args={"complete_input_dict": {}},
             )
             raw_response_json: Final = raw_response.json()
-            raw_response_json["created_at"] = _safe_convert_created_field(raw_response_json["created_at"])
+            raw_response_json["created_at"] = _safe_convert_created_field(raw_response_json.get("created_at"))
         except Exception:
             raise OpenAIError(message=raw_response.text, status_code=raw_response.status_code)
         raw_response_headers: Final = dict(raw_response.headers)

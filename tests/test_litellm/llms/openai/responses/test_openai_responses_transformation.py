@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import time
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
@@ -287,6 +288,74 @@ class TestOpenAIResponsesAPIConfig:
 
             assert result.type == ResponsesAPIStreamEvents.RESPONSE_COMPLETED
             assert result.response.id == "resp_123"
+
+    def test_transform_response_api_response_defaults_missing_created_at(self):
+        raw_response = httpx.Response(
+            status_code=200,
+            json={
+                "id": "resp_missing_created_at",
+                "model": self.model,
+                "object": "response",
+                "output": [],
+                "status": "completed",
+            },
+        )
+        before = int(time.time())
+
+        result = self.config.transform_response_api_response(
+            model=self.model,
+            raw_response=raw_response,
+            logging_obj=self.logging_obj,
+        )
+
+        assert before <= result.created_at <= int(time.time())
+
+    def test_transform_compact_response_api_response_defaults_missing_created_at(self):
+        raw_response = httpx.Response(
+            status_code=200,
+            json={
+                "id": "resp_compact_missing_created_at",
+                "model": self.model,
+                "object": "response",
+                "output": [],
+                "status": "completed",
+            },
+        )
+        before = int(time.time())
+
+        result = self.config.transform_compact_response_api_response(
+            raw_response=raw_response,
+            logging_obj=self.logging_obj,
+        )
+
+        assert before <= result.created_at <= int(time.time())
+
+    def test_transform_streaming_response_defaults_missing_created_at(self):
+        completed_chunk = {
+            "type": "response.completed",
+            "response": {
+                "id": "resp_stream_missing_created_at",
+                "model": self.model,
+                "object": "response",
+                "output": [],
+                "status": "completed",
+                "usage": {
+                    "input_tokens": 11,
+                    "output_tokens": 7,
+                    "total_tokens": 18,
+                },
+            },
+        }
+        before = int(time.time())
+
+        result = self.config.transform_streaming_response(
+            model=self.model,
+            parsed_chunk=completed_chunk,
+            logging_obj=self.logging_obj,
+        )
+
+        assert isinstance(result.response, ResponsesAPIResponse)
+        assert before <= result.response.created_at <= int(time.time())
 
     @pytest.mark.serial
     def test_validate_environment(self):
