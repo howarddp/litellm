@@ -66,6 +66,9 @@ from litellm.litellm_core_utils.get_litellm_params import get_litellm_params
 from litellm.litellm_core_utils.llm_cost_calc.tool_call_cost_tracking import (
     StandardBuiltInToolCostTracking,
 )
+from litellm.litellm_core_utils.llm_response_utils.convert_dict_to_response import (
+    _safe_convert_created_field,
+)
 from litellm.litellm_core_utils.logging_utils import truncate_base64_in_messages
 from litellm.litellm_core_utils.model_param_helper import ModelParamHelper
 from litellm.litellm_core_utils.redact_messages import (
@@ -3409,14 +3412,25 @@ class Logging(LiteLLMLoggingBaseClass):
             result,
             (ResponseCompletedEvent, ResponseIncompleteEvent, ResponseFailedEvent),
         ):
+            response_payload: Final = result.response
+            response: Final[ResponsesAPIResponse] = (
+                ResponsesAPIResponse.model_validate(
+                    {
+                        **response_payload,
+                        "created_at": _safe_convert_created_field(response_payload.get("created_at")),
+                    }
+                )
+                if isinstance(response_payload, dict)
+                else response_payload
+            )
             ## return unified Usage object
-            if isinstance(result.response.usage, ResponseAPIUsage):
+            if isinstance(response.usage, ResponseAPIUsage):
                 transformed_usage: Final = ResponseAPILoggingUtils._transform_response_api_usage_to_chat_usage(
-                    result.response.usage
+                    response.usage
                 )
                 # Set as dict instead of Usage object so model_dump() serializes it correctly
                 setattr(
-                    result.response,
+                    response,
                     "usage",
                     (
                         transformed_usage.model_dump()
@@ -3424,7 +3438,7 @@ class Logging(LiteLLMLoggingBaseClass):
                         else dict(transformed_usage)
                     ),
                 )
-            return result.response
+            return response
         else:
             return None
 
