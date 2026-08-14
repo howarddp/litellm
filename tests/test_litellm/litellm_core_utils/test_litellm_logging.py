@@ -2797,6 +2797,34 @@ def test_get_assembled_streaming_response_normalizes_sparse_terminal_payload(
     assert assembled.usage is None
 
 
+def test_get_assembled_streaming_response_rejects_explicit_null_output():
+    """A present but null output remains an invalid provider payload."""
+    import datetime
+
+    from pydantic import ValidationError
+
+    from litellm.types.llms.openai import ResponseCompletedEvent
+
+    logging_obj = _make_logging_obj(stream=True)
+    result = ResponseCompletedEvent.model_construct(
+        type="response.completed",
+        response={
+            "id": "resp-null-output",
+            "created_at": 1_786_689_290,
+            "output": None,
+        },
+    )
+
+    with pytest.raises(ValidationError):
+        logging_obj._get_assembled_streaming_response(
+            result=result,
+            start_time=datetime.datetime.now(),
+            end_time=datetime.datetime.now(),
+            is_async=True,
+            streaming_chunks=[],
+        )
+
+
 def test_streaming_success_handler_includes_vertex_ai_metadata_in_standard_logging():
     """Assembled streaming responses should include Vertex AI metadata in logging payload."""
     import datetime
