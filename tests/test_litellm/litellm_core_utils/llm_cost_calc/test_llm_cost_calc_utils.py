@@ -585,6 +585,69 @@ def test_get_model_info_propagates_off_peak_fields():
     assert info["off_peak_pricing"] == off_peak_pricing
 
 
+@pytest.mark.parametrize(
+    ("hour", "minute", "expected"),
+    [
+        (0, 59, True),
+        (1, 0, False),
+        (3, 59, False),
+        (4, 0, True),
+        (5, 59, True),
+        (6, 0, False),
+        (9, 59, False),
+        (10, 0, True),
+    ],
+)
+def test_deepseek_v4_off_peak_window_boundaries(hour: int, minute: int, expected: bool):
+    from datetime import datetime, timezone
+
+    assert (
+        _is_within_off_peak_window(
+            ["10:00-01:00", "04:00-06:00"],
+            datetime(2026, 8, 17, hour, minute, tzinfo=timezone.utc),
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("peak_rates", "off_peak_rates"),
+    [
+        pytest.param((4.4e-7, 1.32e-6, 1.4e-8), (2.2e-7, 6.6e-7, 7e-9), id="flash"),
+        pytest.param((1.32e-6, 3.96e-6, 4.4e-8), (6.6e-7, 1.98e-6, 2.2e-8), id="pro"),
+    ],
+)
+def test_deepseek_v4_peak_and_off_peak_rates(
+    peak_rates: tuple[float, float, float], off_peak_rates: tuple[float, float, float]
+):
+    from datetime import datetime, timezone
+    from typing import cast
+
+    model_info = cast(
+        ModelInfo,
+        {
+            "input_cost_per_token": peak_rates[0],
+            "output_cost_per_token": peak_rates[1],
+            "cache_read_input_token_cost": peak_rates[2],
+            "off_peak_pricing": {
+                "hours_utc": ["10:00-01:00", "04:00-06:00"],
+                "input_cost_per_token": off_peak_rates[0],
+                "output_cost_per_token": off_peak_rates[1],
+                "cache_read_input_token_cost": off_peak_rates[2],
+            },
+        },
+    )
+    usage = Usage(prompt_tokens=100, completion_tokens=50, total_tokens=150)
+
+    peak = _get_token_base_cost(model_info, usage, current_time=datetime(2026, 8, 17, 1, 0, tzinfo=timezone.utc))
+    off_peak = _get_token_base_cost(
+        model_info, usage, current_time=datetime(2026, 8, 17, 4, 0, tzinfo=timezone.utc)
+    )
+
+    assert (peak[0], peak[1], peak[4]) == peak_rates
+    assert (off_peak[0], off_peak[1], off_peak[4]) == off_peak_rates
+
+
 def test_generic_cost_per_token_gpt54_above_272k_tokens():
     """GPT-5.4/5.4-pro: prompts >272K input tokens priced at 2x input, 1.5x output."""
     model = "gpt-5.4"
