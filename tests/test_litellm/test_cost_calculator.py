@@ -3387,6 +3387,92 @@ def test_completion_cost_logs_reasoning_and_cache_breakdown():
     assert logging_obj.cost_breakdown["cache_read_cost"] == pytest.approx(100 * 3e-08)
 
 
+def test_pricing_time_prefers_provider_call_start_and_falls_back_to_request_start():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from litellm.cost_calculator import _get_pricing_time_from_logging_obj
+
+    request_start = datetime(2026, 8, 17, 0, 30, tzinfo=timezone.utc)
+    provider_start = datetime(
+        2026,
+        8,
+        17,
+        9,
+        0,
+        tzinfo=timezone(timedelta(hours=8)),
+    )
+
+    logging_obj = SimpleNamespace(
+        start_time=request_start,
+        model_call_details={"api_call_start_time": provider_start},
+    )
+    assert _get_pricing_time_from_logging_obj(logging_obj) == datetime(
+        2026,
+        8,
+        17,
+        1,
+        0,
+        tzinfo=timezone.utc,
+    )
+
+    logging_obj.model_call_details["api_call_start_time"] = "invalid"
+    assert _get_pricing_time_from_logging_obj(logging_obj) == request_start
+
+
+def test_completion_cost_reuses_provider_call_start_for_total_and_breakdown(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    import litellm.cost_calculator as cost_calculator_module
+    from litellm.litellm_core_utils.llm_cost_calc.utils import TokenTypeCostBreakdown
+
+    pricing_time = datetime(2026, 8, 17, 4, 0, tzinfo=timezone.utc)
+    logging_obj = SimpleNamespace(
+        model="deepseek-v4-flash",
+        start_time=datetime(2026, 8, 17, 3, 59, tzinfo=timezone.utc),
+        model_call_details={"api_call_start_time": pricing_time},
+        set_cost_breakdown=lambda **kwargs: None,
+    )
+    response = ModelResponse(
+        id="request-start-pricing",
+        model="deepseek-v4-flash",
+        choices=[],
+        usage=Usage(
+            prompt_tokens=100,
+            completion_tokens=50,
+            total_tokens=150,
+            prompt_tokens_details=PromptTokensDetailsWrapper(cached_tokens=40),
+        ),
+    )
+    seen_pricing_times = []
+
+    def fake_cost_per_token(**kwargs):
+        seen_pricing_times.append(kwargs["current_time"])
+        return 0.01, 0.02
+
+    def fake_breakdown(**kwargs):
+        seen_pricing_times.append(kwargs["current_time"])
+        return TokenTypeCostBreakdown(0.0, 0.0, 0.0)
+
+    monkeypatch.setattr(cost_calculator_module, "cost_per_token", fake_cost_per_token)
+    monkeypatch.setattr(
+        cost_calculator_module,
+        "get_token_type_cost_breakdown",
+        fake_breakdown,
+    )
+
+    result = completion_cost(
+        completion_response=response,
+        model="deepseek-v4-flash",
+        custom_llm_provider="openai",
+        litellm_logging_obj=logging_obj,
+    )
+
+    assert result == pytest.approx(0.03)
+    assert seen_pricing_times == [pricing_time, pricing_time]
+
+
 def test_cost_per_token_per_second_pricing(monkeypatch):
     """
     Models priced by duration (input/output_cost_per_second) with no per-token rates

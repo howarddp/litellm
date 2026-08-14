@@ -2,6 +2,7 @@
 ## File for 'response_cost' calculation in Logging
 import logging
 import time
+from datetime import datetime, timezone
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
@@ -181,6 +182,37 @@ _AREALTIME_CALL_TYPE: Final = CallTypes.arealtime.value
 _MCP_CALL_TYPE: Final = CallTypes.call_mcp_tool.value
 
 
+def _normalize_pricing_time(value: object) -> datetime | None:
+    if isinstance(value, bool):
+        return None
+
+    try:
+        if isinstance(value, datetime):
+            timestamp = value.timestamp()
+        elif isinstance(value, (int, float)):
+            timestamp = float(value)
+        else:
+            return None
+        return datetime.fromtimestamp(timestamp, tz=timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _get_pricing_time_from_logging_obj(
+    litellm_logging_obj: LitellmLoggingObject | None,
+) -> datetime | None:
+    if litellm_logging_obj is None:
+        return None
+
+    model_call_details = getattr(litellm_logging_obj, "model_call_details", None)
+    if isinstance(model_call_details, dict):
+        pricing_time = _normalize_pricing_time(model_call_details.get("api_call_start_time"))
+        if pricing_time is not None:
+            return pricing_time
+
+    return _normalize_pricing_time(getattr(litellm_logging_obj, "start_time", None))
+
+
 def _cost_per_token_custom_pricing_helper(
     prompt_tokens: float = 0,
     completion_tokens: float = 0,
@@ -329,6 +361,8 @@ def cost_per_token(
     response: Any | None = None,
     ### REQUEST MODEL ###
     request_model: str | None = None,  # original request model for router detection
+    ### PRICING TIME ###
+    current_time: datetime | None = None,
 ) -> tuple[float, float]:
     """
     Calculates the cost per token for a given model, prompt tokens, and completion tokens.
@@ -516,6 +550,7 @@ def cost_per_token(
                 custom_llm_provider=custom_llm_provider,
                 service_tier=service_tier,
                 data_residency=data_residency,
+                current_time=current_time,
             )
 
         return prompt_cost, completion_cost
@@ -556,6 +591,7 @@ def cost_per_token(
                 usage=usage_block,
                 service_tier=service_tier,
                 data_residency=data_residency,
+                current_time=current_time,
             )
 
         return openai_cost_per_second(
@@ -604,6 +640,7 @@ def cost_per_token(
             usage=usage_block,
             service_tier=service_tier,
             data_residency=data_residency,
+            current_time=current_time,
         )
     elif custom_llm_provider == "databricks":
         return databricks_cost_per_token(model=model, usage=usage_block)
@@ -619,7 +656,11 @@ def cost_per_token(
     elif custom_llm_provider == "gemini":
         return gemini_cost_per_token(model=model, usage=usage_block, service_tier=service_tier)
     elif custom_llm_provider == "deepseek":
-        return deepseek_cost_per_token(model=model, usage=usage_block)
+        return deepseek_cost_per_token(
+            model=model,
+            usage=usage_block,
+            current_time=current_time,
+        )
     elif custom_llm_provider == "tencent":
         return tencent_cost_per_token(model=model, usage=usage_block)
     elif custom_llm_provider == "perplexity":
@@ -652,6 +693,7 @@ def cost_per_token(
                 custom_llm_provider=custom_llm_provider,
                 service_tier=service_tier,
                 data_residency=data_residency,
+                current_time=current_time,
             )
 
         input_cost_per_second: Final = model_info.get("input_cost_per_second")
@@ -1217,6 +1259,7 @@ def completion_cost(
             base_model=base_model,
             router_model_id=router_model_id,
         )
+        pricing_time: Final = _get_pricing_time_from_logging_obj(litellm_logging_obj)
 
         potential_model_names: Final = [
             selected_model,
@@ -1568,6 +1611,7 @@ def completion_cost(
                     rerank_billed_units=rerank_billed_units,
                     service_tier=service_tier,
                     data_residency=data_residency,
+                    current_time=pricing_time,
                     response=completion_response,
                     request_model=request_model_for_cost,
                 )
@@ -1655,6 +1699,7 @@ def completion_cost(
                             usage=cost_per_token_usage_object,
                             service_tier=service_tier,
                             data_residency=data_residency,
+                            current_time=pricing_time,
                         )
                         _reasoning_cost = _token_type_breakdown.reasoning_cost
                         _cache_read_cost = _token_type_breakdown.cache_read_cost

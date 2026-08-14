@@ -648,6 +648,55 @@ def test_deepseek_v4_peak_and_off_peak_rates(
     assert (off_peak[0], off_peak[1], off_peak[4]) == off_peak_rates
 
 
+def test_cost_per_token_uses_explicit_pricing_time_for_openai_compatible_model(
+    monkeypatch,
+):
+    from datetime import datetime, timezone
+
+    from litellm.cost_calculator import cost_per_token
+
+    model = "request-start-priced-openai-model"
+    monkeypatch.setitem(
+        litellm.model_cost,
+        model,
+        {
+            "litellm_provider": "openai",
+            "mode": "chat",
+            "input_cost_per_token": 4.4e-7,
+            "output_cost_per_token": 1.32e-6,
+            "cache_read_input_token_cost": 1.4e-8,
+            "off_peak_pricing": {
+                "hours_utc": ["10:00-01:00", "04:00-06:00"],
+                "input_cost_per_token": 2.2e-7,
+                "output_cost_per_token": 6.6e-7,
+                "cache_read_input_token_cost": 7e-9,
+            },
+        },
+    )
+    usage = Usage(
+        prompt_tokens=100,
+        completion_tokens=50,
+        total_tokens=150,
+        prompt_tokens_details=PromptTokensDetailsWrapper(cached_tokens=40),
+    )
+
+    peak = cost_per_token(
+        model=model,
+        usage_object=usage,
+        custom_llm_provider="openai",
+        current_time=datetime(2026, 8, 17, 1, 0, tzinfo=timezone.utc),
+    )
+    off_peak = cost_per_token(
+        model=model,
+        usage_object=usage,
+        custom_llm_provider="openai",
+        current_time=datetime(2026, 8, 17, 4, 0, tzinfo=timezone.utc),
+    )
+
+    assert peak == pytest.approx((60 * 4.4e-7 + 40 * 1.4e-8, 50 * 1.32e-6))
+    assert off_peak == pytest.approx((60 * 2.2e-7 + 40 * 7e-9, 50 * 6.6e-7))
+
+
 def test_generic_cost_per_token_gpt54_above_272k_tokens():
     """GPT-5.4/5.4-pro: prompts >272K input tokens priced at 2x input, 1.5x output."""
     model = "gpt-5.4"

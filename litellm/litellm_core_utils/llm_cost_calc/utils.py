@@ -789,6 +789,7 @@ def generic_cost_per_token(
     service_tier: str | None = None,
     data_residency: str | None = None,
     model_info: ModelInfo | None = None,
+    current_time: datetime | None = None,
 ) -> tuple[float, float]:
     """
     Calculates the cost per token for a given model, prompt tokens, and completion tokens.
@@ -866,6 +867,7 @@ def generic_cost_per_token(
         usage=usage,
         service_tier=service_tier,
         threshold_is_inclusive=_uses_inclusive_token_thresholds(custom_llm_provider),
+        current_time=current_time,
     )
 
     prompt_cost = _calculate_input_cost(
@@ -974,6 +976,7 @@ def get_token_type_cost_breakdown(
     usage: Usage,
     service_tier: str | None = None,
     data_residency: str | None = None,
+    current_time: datetime | None = None,
 ) -> TokenTypeCostBreakdown:
     """
     Provider-agnostic cost of reasoning and cache tokens, derived from the usage
@@ -1003,6 +1006,7 @@ def get_token_type_cost_breakdown(
         usage=usage,
         service_tier=service_tier,
         threshold_is_inclusive=_uses_inclusive_token_thresholds(custom_llm_provider),
+        current_time=current_time,
     )
 
     reasoning_tokens = (
