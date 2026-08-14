@@ -3417,6 +3417,7 @@ class Logging(LiteLLMLoggingBaseClass):
                 ResponsesAPIResponse.model_validate(
                     {
                         **response_payload,
+                        "output": response_payload.get("output", []),
                         "created_at": _safe_convert_created_field(response_payload.get("created_at")),
                     }
                 )
