@@ -3042,6 +3042,48 @@ def test_get_assembled_streaming_response_normalizes_dict_responses_api_payload(
     assert assembled.usage["completion_tokens"] == 7
 
 
+@pytest.mark.parametrize(
+    "event_cls, event_type",
+    [
+        ("ResponseCompletedEvent", "response.completed"),
+        ("ResponseIncompleteEvent", "response.incomplete"),
+        ("ResponseFailedEvent", "response.failed"),
+    ],
+)
+def test_get_assembled_streaming_response_normalizes_sparse_terminal_payload(
+    event_cls, event_type
+):
+    """Provider-compatible terminal events may omit output from their response payload."""
+    import datetime
+    import importlib
+
+    from litellm.types.llms.openai import ResponsesAPIResponse
+
+    openai_types = importlib.import_module("litellm.types.llms.openai")
+    EventClass = getattr(openai_types, event_cls)
+    logging_obj = _make_logging_obj(stream=True)
+    result = EventClass.model_construct(
+        type=event_type,
+        response={
+            "id": "resp-sparse-terminal",
+            "created_at": 1_786_689_290,
+        },
+    )
+
+    assembled = logging_obj._get_assembled_streaming_response(
+        result=result,
+        start_time=datetime.datetime.now(),
+        end_time=datetime.datetime.now(),
+        is_async=True,
+        streaming_chunks=[],
+    )
+
+    assert isinstance(assembled, ResponsesAPIResponse)
+    assert assembled.created_at == 1_786_689_290
+    assert assembled.output == []
+    assert assembled.usage is None
+
+
 def test_streaming_success_handler_includes_vertex_ai_metadata_in_standard_logging():
     """Assembled streaming responses should include Vertex AI metadata in logging payload."""
     import datetime
