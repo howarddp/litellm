@@ -3415,8 +3415,12 @@ class Logging(LiteLLMLoggingBaseClass):
             response_payload: Final = result.response
             response: Final[ResponsesAPIResponse] = (
                 ResponsesAPIResponse.model_validate(
-                    {
+                    {  # mutable-ok: normalized terminal payload is consumed immediately by Pydantic validation.
                         **response_payload,
+                        "output": response_payload.get(
+                            "output",
+                            [],  # mutable-ok: Responses output is a JSON array by contract.
+                        ),
                         "created_at": _safe_convert_created_field(response_payload.get("created_at")),
                     }
                 )
