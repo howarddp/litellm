@@ -3195,6 +3195,59 @@ def test_convert_response_output_accumulates_raw_tool_calls_into_one_choice():
     assert tool_calls[1].function.arguments == "*** Begin Patch"
 
 
+def test_convert_response_output_merges_message_and_tool_calls_into_first_choice():
+    """A Responses turn may emit an assistant preamble before a function call.
+
+    Both items belong to one assistant turn. Splitting them into separate Chat
+    Completions choices hides the tool call from clients that correctly consume
+    choices[0].
+    """
+    from openai.types.responses import (
+        ResponseFunctionToolCall,
+        ResponseOutputMessage,
+        ResponseOutputText,
+    )
+
+    from litellm.completion_extras.litellm_responses_transformation.transformation import (
+        LiteLLMResponsesTransformationHandler,
+    )
+
+    message = ResponseOutputMessage(
+        id="msg_muse_1",
+        content=[
+            ResponseOutputText(
+                annotations=[],
+                text="I'll fetch alpha now.",
+                type="output_text",
+                logprobs=[],
+            )
+        ],
+        role="assistant",
+        status="completed",
+        type="message",
+    )
+    tool_call = ResponseFunctionToolCall(
+        id="fc_muse_1",
+        type="function_call",
+        status="completed",
+        arguments='{"key":"alpha"}',
+        call_id="call_muse_1",
+        name="get_test_value",
+    )
+
+    choices = LiteLLMResponsesTransformationHandler._convert_response_output_to_choices([message, tool_call])
+
+    assert len(choices) == 1
+    choice = choices[0]
+    assert choice.index == 0
+    assert choice.finish_reason == "tool_calls"
+    assert choice.message.content == "I'll fetch alpha now."
+    assert len(choice.message.tool_calls) == 1
+    assert choice.message.tool_calls[0].id == "call_muse_1"
+    assert choice.message.tool_calls[0].function.name == "get_test_value"
+    assert choice.message.tool_calls[0].function.arguments == '{"key":"alpha"}'
+
+
 def test_convert_response_output_generic_pydantic_message_item():
     """litellm's completion bridge (used for non-Responses-native providers behind the
     router) emits GenericResponseOutputItem pydantic models rather than openai SDK
