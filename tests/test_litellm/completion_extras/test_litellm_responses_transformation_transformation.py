@@ -3,6 +3,7 @@ Test for response_format to text.format conversion in completion -> responses br
 """
 
 import pytest
+
 from litellm.completion_extras.litellm_responses_transformation.transformation import (
     LiteLLMResponsesTransformationHandler,
 )
@@ -80,9 +81,7 @@ def test_transform_request_with_response_format():
     """Test that transform_request correctly handles response_format parameter"""
     handler = LiteLLMResponsesTransformationHandler()
 
-    messages = [
-        {"role": "user", "content": "Extract person info: John Doe, 30 years old"}
-    ]
+    messages = [{"role": "user", "content": "Extract person info: John Doe, 30 years old"}]
 
     optional_params = {
         "response_format": {
@@ -251,10 +250,59 @@ def test_translate_responses_chunk_passthrough_chat_completion_chunk():
         ],
     }
 
-    result = OpenAiResponsesToChatCompletionStreamIterator.translate_responses_chunk_to_openai_stream(
-        chat_chunk
-    )
+    result = OpenAiResponsesToChatCompletionStreamIterator.translate_responses_chunk_to_openai_stream(chat_chunk)
 
     assert result.choices[0].delta.content == "Hi! How can I help?"
     assert result.choices[0].finish_reason is None
 
+
+def test_translate_responses_chunk_allows_empty_function_argument_delta():
+    from litellm.completion_extras.litellm_responses_transformation.transformation import (
+        OpenAiResponsesToChatCompletionStreamIterator,
+    )
+
+    tool_call_index_map: dict[int, int] = {}
+    empty_result = OpenAiResponsesToChatCompletionStreamIterator.translate_responses_chunk_to_openai_stream(
+        {
+            "type": "response.function_call_arguments.delta",
+            "item_id": "fc_123",
+            "output_index": 2,
+            "delta": "",
+            "sequence_number": 11,
+        },
+        tool_call_index_map=tool_call_index_map,
+    )
+    argument_result = OpenAiResponsesToChatCompletionStreamIterator.translate_responses_chunk_to_openai_stream(
+        {
+            "type": "response.function_call_arguments.delta",
+            "item_id": "fc_123",
+            "output_index": 2,
+            "delta": '{"path":"index.html"}',
+            "sequence_number": 12,
+        },
+        tool_call_index_map=tool_call_index_map,
+    )
+
+    empty_tool_call = empty_result.choices[0].delta.tool_calls[0]
+    argument_tool_call = argument_result.choices[0].delta.tool_calls[0]
+    assert empty_tool_call.index == 0
+    assert empty_tool_call.function.arguments == ""
+    assert argument_tool_call.index == 0
+    assert argument_tool_call.function.arguments == '{"path":"index.html"}'
+    assert tool_call_index_map == {2: 0}
+
+
+def test_translate_responses_chunk_rejects_missing_function_argument_delta():
+    from litellm.completion_extras.litellm_responses_transformation.transformation import (
+        OpenAiResponsesToChatCompletionStreamIterator,
+    )
+
+    with pytest.raises(ValueError, match="Invalid function argument delta"):
+        OpenAiResponsesToChatCompletionStreamIterator.translate_responses_chunk_to_openai_stream(
+            {
+                "type": "response.function_call_arguments.delta",
+                "item_id": "fc_123",
+                "output_index": 2,
+                "sequence_number": 11,
+            }
+        )
