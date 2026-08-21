@@ -3008,6 +3008,110 @@ def test_get_assembled_streaming_response_returns_result_for_streaming():
     assert assembled is result
 
 
+def test_get_assembled_streaming_response_normalizes_dict_responses_api_payload():
+    import datetime
+
+    from litellm.types.llms.openai import ResponseCompletedEvent, ResponsesAPIResponse
+
+    logging_obj = _make_logging_obj(stream=True)
+    result = ResponseCompletedEvent.model_construct(
+        type="response.completed",
+        response={
+            "id": "resp-dict",
+            "output": [],
+            "usage": {
+                "input_tokens": 11,
+                "output_tokens": 7,
+                "total_tokens": 18,
+            },
+        },
+    )
+
+    assembled = logging_obj._get_assembled_streaming_response(
+        result=result,
+        start_time=datetime.datetime.now(),
+        end_time=datetime.datetime.now(),
+        is_async=True,
+        streaming_chunks=[],
+    )
+
+    assert isinstance(assembled, ResponsesAPIResponse)
+    assert assembled.created_at > 0
+    assert isinstance(assembled.usage, dict)
+    assert assembled.usage["prompt_tokens"] == 11
+    assert assembled.usage["completion_tokens"] == 7
+
+
+@pytest.mark.parametrize(
+    "event_cls, event_type",
+    [
+        ("ResponseCompletedEvent", "response.completed"),
+        ("ResponseIncompleteEvent", "response.incomplete"),
+        ("ResponseFailedEvent", "response.failed"),
+    ],
+)
+def test_get_assembled_streaming_response_normalizes_sparse_terminal_payload(
+    event_cls, event_type
+):
+    """Provider-compatible terminal events may omit output from their response payload."""
+    import datetime
+    import importlib
+
+    from litellm.types.llms.openai import ResponsesAPIResponse
+
+    openai_types = importlib.import_module("litellm.types.llms.openai")
+    EventClass = getattr(openai_types, event_cls)
+    logging_obj = _make_logging_obj(stream=True)
+    result = EventClass.model_construct(
+        type=event_type,
+        response={
+            "id": "resp-sparse-terminal",
+            "created_at": 1_786_689_290,
+        },
+    )
+
+    assembled = logging_obj._get_assembled_streaming_response(
+        result=result,
+        start_time=datetime.datetime.now(),
+        end_time=datetime.datetime.now(),
+        is_async=True,
+        streaming_chunks=[],
+    )
+
+    assert isinstance(assembled, ResponsesAPIResponse)
+    assert assembled.created_at == 1_786_689_290
+    assert assembled.output == []
+    assert assembled.usage is None
+
+
+def test_get_assembled_streaming_response_rejects_explicit_null_output():
+    """A present but null output remains an invalid provider payload."""
+    import datetime
+
+    from pydantic import ValidationError
+
+    from litellm.types.llms.openai import ResponseCompletedEvent
+
+    logging_obj = _make_logging_obj(stream=True)
+    result = ResponseCompletedEvent.model_construct(
+        type="response.completed",
+        response={
+            "id": "resp-null-output",
+            "created_at": 1_786_689_290,
+            "output": None,
+        },
+    )
+
+    with pytest.raises(ValidationError):
+        logging_obj._get_assembled_streaming_response(
+            result=result,
+            start_time=datetime.datetime.now(),
+            end_time=datetime.datetime.now(),
+            is_async=True,
+            streaming_chunks=[],
+        )
+
+
 def test_streaming_success_handler_includes_vertex_ai_metadata_in_standard_logging():
     """Assembled streaming responses should include Vertex AI metadata in logging payload."""
     import datetime

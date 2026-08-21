@@ -515,6 +515,57 @@ class LiteLLMResponsesTransformationHandler(CompletionTransformationBridge):
         return request_data
 
     @staticmethod
+    def _attach_tool_calls_to_primary_choice(
+        choices: Sequence["Choices"],
+        accumulated_tool_calls: Sequence[Mapping[str, object]],
+        reasoning_content: str | None,
+        pending_reasoning_item: _BuiltReasoningItem | None,
+        index: int,
+    ) -> list["Choices"]:  # mutable-ok: ModelResponse.choices is a mutable Chat Completions list.
+        """Return chat choices with Responses tool calls attached to choice zero."""
+        from litellm.types.utils import Choices, Message
+
+        if choices:
+            primary_choice: Final = choices[0].model_copy(deep=True)
+            message_data: Final = primary_choice.message.model_dump(exclude_none=True)
+            message_data["tool_calls"] = accumulated_tool_calls
+
+            if reasoning_content:
+                existing_reasoning: Final = message_data.get("reasoning_content")
+                message_data["reasoning_content"] = " ".join(
+                    part for part in (existing_reasoning, reasoning_content) if isinstance(part, str) and part
+                )
+
+            if pending_reasoning_item is not None:
+                existing_reasoning_items: Final = message_data.get("reasoning_items")
+                normalized_reasoning_items: Final = (
+                    existing_reasoning_items if isinstance(existing_reasoning_items, list) else ()
+                )
+                message_data["reasoning_items"] = [  # mutable-ok: Chat Completions requires a JSON array here.
+                    *normalized_reasoning_items,
+                    pending_reasoning_item,
+                ]
+
+            # Re-validate the nested tool-call dictionaries. Pydantic model_copy(update=...)
+            # deliberately skips validation and would leave plain dicts in tool_calls.
+            primary_choice.message = Message(**message_data)
+            primary_choice.finish_reason = "tool_calls"
+            return [primary_choice, *choices[1:]]  # mutable-ok: API response schema requires a choices list.
+
+        message: Final = Message(
+            content=None,
+            tool_calls=accumulated_tool_calls,
+            reasoning_content=reasoning_content,
+            reasoning_items=cast(
+                list[ChatCompletionReasoningItem] | None,
+                [pending_reasoning_item]  # mutable-ok: Chat Completions requires a JSON array here.
+                if pending_reasoning_item is not None
+                else None,
+            ),
+        )
+        return [Choices(message=message, finish_reason="tool_calls", index=index)]  # mutable-ok: API schema list.
+
+    @staticmethod
     def _convert_response_output_to_choices(
         output_items: Sequence[object],
         handle_raw_dict_callback: Callable[..., tuple["Choices | None", int]] | None = None,
@@ -640,20 +691,17 @@ class LiteLLMResponsesTransformationHandler(CompletionTransformationBridge):
             else:
                 pass  # don't fail request if item in list is not supported
 
-        # If we accumulated tool calls, create a single choice with all of them
         if accumulated_tool_calls:
-            msg = Message(
-                content=None,
-                tool_calls=accumulated_tool_calls,
+            # Chat clients consume choices[0] as the assistant turn. Keep text,
+            # reasoning, and tool calls together instead of appending a hidden
+            # second choice containing only tool calls.
+            return LiteLLMResponsesTransformationHandler._attach_tool_calls_to_primary_choice(
+                choices=choices,
+                accumulated_tool_calls=accumulated_tool_calls,
                 reasoning_content=reasoning_content,
-                reasoning_items=cast(
-                    list[ChatCompletionReasoningItem] | None,
-                    ([pending_reasoning_item] if pending_reasoning_item is not None else None),
-                ),
+                pending_reasoning_item=pending_reasoning_item,
+                index=index,
             )
-            choices.append(Choices(message=msg, finish_reason="tool_calls", index=index))
-            reasoning_content = None
-            pending_reasoning_item = None
 
         return choices
 
@@ -1291,7 +1339,7 @@ class OpenAiResponsesToChatCompletionStreamIterator(BaseModelResponseIterator):
             ResponsesAPIStreamEvents.CUSTOM_TOOL_CALL_INPUT_DELTA,
         ):
             content_part: str | None = parsed_chunk.get("delta", None)
-            if content_part:
+            if content_part is not None:
                 tool_call_index = OpenAiResponsesToChatCompletionStreamIterator._sequential_tool_call_index(
                     tool_call_index_map, parsed_chunk.get("output_index", 0)
                 )
