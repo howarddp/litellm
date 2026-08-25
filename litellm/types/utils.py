@@ -187,6 +187,11 @@ class AgenticLoopParams(TypedDict, total=False):
     """The LLM provider name (e.g., 'bedrock', 'anthropic')"""
 
 
+class OffPeakWindowRule(TypedDict):
+    weekdays: ReadOnly[Sequence[int]]
+    hours_utc: ReadOnly[str | Sequence[str]]
+
+
 class OffPeakPricing(TypedDict, total=False):
     """Time-windowed off-peak rates for providers that discount by time of day (e.g. DeepSeek).
 
@@ -195,6 +200,8 @@ class OffPeakPricing(TypedDict, total=False):
     """
 
     hours_utc: ReadOnly[str | Sequence[str]]
+    windows: ReadOnly[Sequence[OffPeakWindowRule]]
+    weekday_timezone: ReadOnly[str]
     input_cost_per_token: ReadOnly[float]
     output_cost_per_token: ReadOnly[float]
     cache_read_input_token_cost: ReadOnly[float]

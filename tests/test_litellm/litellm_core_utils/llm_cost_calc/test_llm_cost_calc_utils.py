@@ -3701,3 +3701,38 @@ def test_generic_cost_per_token_grok_46_long_context(_local_model_cost_map):
     )
     assert prompt_cost == pytest.approx(200_000 * 4e-06 + 50_000 * 1e-06)
     assert completion_cost == pytest.approx(1_000 * 1.2e-05)
+
+
+def test_scheduled_off_peak_pricing_uses_local_weekday_and_timezone():
+    from typing import cast
+    from datetime import datetime, timezone
+
+    from litellm.litellm_core_utils.llm_cost_calc.utils import _get_token_base_cost
+
+    info = cast(ModelInfo, {
+        "input_cost_per_token": 1.0,
+        "output_cost_per_token": 2.0,
+        "off_peak_pricing": {
+            "windows": [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": "09:00-17:00"}],
+            "weekday_timezone": "Asia/Shanghai",
+            "input_cost_per_token": 0.5,
+        },
+    })
+    usage = Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2)
+    assert _get_token_base_cost(info, usage, datetime(2026, 1, 1, 2, tzinfo=timezone.utc))[0] == 0.5
+    assert _get_token_base_cost(info, usage, datetime(2026, 1, 2, 16, tzinfo=timezone.utc))[0] == 1.0
+
+
+def test_scheduled_off_peak_pricing_fails_closed_for_invalid_configuration():
+    from typing import cast
+    from datetime import datetime, timezone
+
+    from litellm.litellm_core_utils.llm_cost_calc.utils import _get_token_base_cost
+
+    usage = Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2)
+    for windows, timezone_name in (([{"weekdays": [0], "hours_utc": "00:00-00:00"}], "UTC"),
+                                   ([{"weekdays": [1], "hours_utc": "bad"}], "Not/AZone")):
+        info = cast(ModelInfo, {"input_cost_per_token": 1.0, "output_cost_per_token": 2.0,
+                                "off_peak_pricing": {"windows": windows, "weekday_timezone": timezone_name,
+                                                      "input_cost_per_token": 0.5}})
+        assert _get_token_base_cost(info, usage, datetime(2026, 1, 1, tzinfo=timezone.utc))[0] == 1.0
