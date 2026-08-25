@@ -336,7 +336,7 @@ def _is_within_scheduled_off_peak_window(
             continue
         if local.isoweekday() not in set(weekdays) or not isinstance(hours, (str, Sequence)):
             continue
-        if _is_within_off_peak_window(hours, local.replace(tzinfo=timezone.utc)):
+        if _is_within_off_peak_window(hours, local):
             return True
     return False
 

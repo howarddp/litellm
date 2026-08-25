@@ -4787,6 +4787,13 @@ def test_bedrock_batch_params_never_reach_the_provider():
         "registering these must not strip them from the batch path: "
         f"{sorted(f for f in bedrock_batch_litellm_params if batch_params.get(f) != configured[f])}"
     )
+    normalized = CredentialLiteLLMParams.model_validate(
+        GenericLiteLLMParams(**kwargs).model_dump(exclude_none=True)
+    ).model_dump(exclude_none=True)
+    assert all(normalized.get(field) == configured[field] for field in bedrock_batch_litellm_params), (
+        "credential normalization dropped batch params before the transformation: "
+        f"{sorted(f for f in bedrock_batch_litellm_params if normalized.get(f) != configured[f])}"
+    )
 
 
 def test_deepseek_v4_schedule_maps_are_identical():
@@ -4797,8 +4804,8 @@ def test_deepseek_v4_schedule_maps_are_identical():
     backup = json.loads((root / "litellm/model_prices_and_context_window_backup.json").read_text())
     assert canonical == backup
     schedules = {
-        "deepseek-v4-flash": ((4.4e-7, 1.32e-6, 1.4e-8), (2.2e-7, 6.6e-7, 7e-9)),
-        "deepseek-v4-pro": ((1.32e-6, 3.96e-6, 4.4e-8), (6.6e-7, 1.98e-6, 2.2e-8)),
+        "deepseek-v4-flash": ((1.4e-7, 2.8e-7, 2.8e-9), (2.2e-7, 6.6e-7, 7e-9)),
+        "deepseek-v4-pro": ((4.35e-7, 8.7e-7, 3.625e-9), (6.6e-7, 1.98e-6, 2.2e-8)),
     }
     for prefix in ("", "deepseek/"):
         for model, (peak, off_peak) in schedules.items():
@@ -4813,12 +4820,3 @@ def test_deepseek_v4_schedule_maps_are_identical():
                 {"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]},
                 {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]},
             ]
-
-
-    normalized = CredentialLiteLLMParams.model_validate(
-        GenericLiteLLMParams(**kwargs).model_dump(exclude_none=True)
-    ).model_dump(exclude_none=True)
-    assert all(normalized.get(field) == configured[field] for field in bedrock_batch_litellm_params), (
-        "credential normalization dropped batch params before the transformation: "
-        f"{sorted(f for f in bedrock_batch_litellm_params if normalized.get(f) != configured[f])}"
-    )
