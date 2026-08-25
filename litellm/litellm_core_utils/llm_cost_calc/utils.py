@@ -269,7 +269,11 @@ def _is_within_off_peak_window(
 ) -> bool:
     """Return whether an aware/reference time is inside any UTC off-peak window."""
     reference: Final = current_time if current_time is not None else datetime.now(timezone.utc)
-    now: Final = (reference.astimezone(timezone.utc) if reference.tzinfo is not None else reference.replace(tzinfo=timezone.utc)).time()
+    now: Final = (
+        reference.astimezone(timezone.utc)
+        if reference.tzinfo is not None
+        else reference.replace(tzinfo=timezone.utc)
+    ).time()
     windows: Final = (off_peak_hours_utc,) if isinstance(off_peak_hours_utc, str) else off_peak_hours_utc
     for window in windows:
         try:
