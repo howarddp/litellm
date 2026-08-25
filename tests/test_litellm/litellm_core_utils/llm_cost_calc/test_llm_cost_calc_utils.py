@@ -3622,3 +3622,58 @@ def test_deepseek_v4_maps_rates_and_byte_identity():
                 assert (off["input_cost_per_token"], off["output_cost_per_token"], off["cache_read_input_token_cost"]) == rates[3:]
                 assert off["weekday_timezone"] == "Asia/Shanghai"
                 assert off["windows"] == [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]}, {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]}]
+
+
+def test_deepseek_v4_omitted_timezone_and_schedule_edge_cases():
+    from datetime import datetime, timezone
+    from typing import cast
+
+    base = {"input_cost_per_token": 1.0, "output_cost_per_token": 2.0, "cache_read_input_token_cost": 3.0}
+    usage = Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2)
+
+    def priced(schedule, when):
+        info = cast(ModelInfo, {**base, "off_peak_pricing": schedule})
+        return _get_token_base_cost(info, usage, current_time=when)[0]
+
+    weekday = [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00"]}]
+    # Missing timezone defaults to UTC for weekday selection.
+    assert priced({"windows": weekday, "input_cost_per_token": 0.5}, datetime(2026, 1, 5, 0, tzinfo=timezone.utc)) == 0.5
+    assert priced({"windows": weekday, "input_cost_per_token": 0.5}, datetime(2026, 1, 4, 0, tzinfo=timezone.utc)) == 1.0
+
+    whole_day = [{"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]}]
+    assert priced({"windows": whole_day, "input_cost_per_token": 0.5}, datetime(2026, 1, 10, 12, tzinfo=timezone.utc)) == 0.5
+    assert priced({"windows": whole_day, "input_cost_per_token": 0.5}, datetime(2026, 1, 11, 23, 59, tzinfo=timezone.utc)) == 0.5
+
+    local_rules = [
+        {"weekdays": [5], "hours_utc": ["10:00-01:00"]},
+        {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]},
+        {"weekdays": [1], "hours_utc": ["10:00-01:00"]},
+    ]
+    # Friday UTC 16:00 is Saturday in Shanghai; Sunday UTC 16:00 is Monday local.
+    assert priced({"windows": local_rules, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}, datetime(2026, 1, 9, 16, tzinfo=timezone.utc)) == 0.5
+    assert priced({"windows": local_rules, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}, datetime(2026, 1, 11, 16, tzinfo=timezone.utc)) == 0.5
+    # Weekend local day remains whole-day off-peak even at a weekday peak UTC clock.
+    assert priced({"windows": local_rules, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}, datetime(2026, 1, 11, 2, tzinfo=timezone.utc)) == 0.5
+
+
+def test_deepseek_v4_provider_start_pricing_uses_actual_map_rates_and_cache(monkeypatch):
+    from datetime import datetime, timezone
+    from litellm.cost_calculator import cost_per_token
+
+    model = "deepseek-v4-flash"
+    os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+    litellm.model_cost = litellm.get_model_cost_map(url="")
+    info = litellm.model_cost[model]
+    assert (info["input_cost_per_token"], info["output_cost_per_token"], info["cache_read_input_token_cost"]) == (4.4e-7, 1.32e-6, 1.4e-8)
+    usage = Usage(prompt_tokens=100, completion_tokens=50, total_tokens=150, prompt_tokens_details=PromptTokensDetailsWrapper(cached_tokens=40))
+
+    def cost(when):
+        return cost_per_token(model=model, usage_object=usage, custom_llm_provider="deepseek", current_time=when)
+
+    # Monday 00:59 UTC is off-peak; 01:00 is exclusive boundary and peak.
+    assert cost(datetime(2026, 1, 5, 0, 59, tzinfo=timezone.utc)) == pytest.approx((60 * 2.2e-7 + 40 * 7e-9, 50 * 6.6e-7))
+    assert cost(datetime(2026, 1, 5, 1, 0, tzinfo=timezone.utc)) == pytest.approx((60 * 4.4e-7 + 40 * 1.4e-8, 50 * 1.32e-6))
+    # Friday 16:00 UTC is Saturday local and uses weekend whole-day pricing.
+    assert cost(datetime(2026, 1, 9, 16, 0, tzinfo=timezone.utc)) == pytest.approx((60 * 2.2e-7 + 40 * 7e-9, 50 * 6.6e-7))
+    # Sunday 16:00 UTC is Monday local and uses the Monday schedule.
+    assert cost(datetime(2026, 1, 11, 16, 0, tzinfo=timezone.utc)) == pytest.approx((60 * 2.2e-7 + 40 * 7e-9, 50 * 6.6e-7))
