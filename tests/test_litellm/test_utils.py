@@ -837,6 +837,29 @@ def test_aaamodel_prices_and_context_window_json_is_valid():
                 "input_cost_per_query": {"type": "number"},
                 "input_cost_per_request": {"type": "number"},
                 "input_cost_per_second": {"type": "number"},
+                "off_peak_pricing": {
+                    "type": "object",
+                    "properties": {
+                        "hours_utc": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                        "windows": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 7}},
+                                    "hours_utc": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                                },
+                                "required": ["weekdays", "hours_utc"],
+                                "additionalProperties": False,
+                            },
+                        },
+                        "weekday_timezone": {"type": "string"},
+                        "input_cost_per_token": {"type": "number"},
+                        "output_cost_per_token": {"type": "number"},
+                        "cache_read_input_token_cost": {"type": "number"},
+                    },
+                    "additionalProperties": False,
+                },
                 "input_cost_per_token": {"type": "number"},
                 "input_cost_per_token_above_128k_tokens": {"type": "number"},
                 "input_cost_per_token_batches": {"type": "number"},
