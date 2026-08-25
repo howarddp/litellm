@@ -372,6 +372,8 @@ def _apply_off_peak_pricing(
     hours_utc: Final = off_peak.get("hours_utc")
     windows: Final = off_peak.get("windows")
     weekday_timezone: Final = off_peak.get("weekday_timezone", "UTC")
+    if "weekday_timezone" in off_peak and weekday_timezone is None:
+        return prompt_base_cost, completion_base_cost, cache_read_cost
     in_window = _is_within_off_peak_window(hours_utc, current_time) if hours_utc else False
     if windows:
         in_window = in_window or _is_within_scheduled_off_peak_window(windows, weekday_timezone, current_time)

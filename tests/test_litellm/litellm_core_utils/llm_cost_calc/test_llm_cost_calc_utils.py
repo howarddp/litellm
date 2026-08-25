@@ -3577,3 +3577,48 @@ def test_generic_cost_per_token_grok_46_long_context(_local_model_cost_map):
     )
     assert prompt_cost == pytest.approx(200_000 * 4e-06 + 50_000 * 1e-06)
     assert completion_cost == pytest.approx(1_000 * 1.2e-05)
+
+
+def test_deepseek_v4_schedule_timezone_validation_and_weekday_traps():
+    from datetime import datetime, timezone
+    from typing import cast
+
+    base = {"input_cost_per_token": 1.0, "output_cost_per_token": 2.0, "cache_read_input_token_cost": 3.0}
+    def result(off_peak):
+        info = cast(ModelInfo, {**base, "off_peak_pricing": off_peak})
+        return _get_token_base_cost(info, Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2), current_time=datetime(2026, 1, 1, 2, tzinfo=timezone.utc))[0]
+
+    windows = [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["01:00-04:00"]}]
+    assert result({"windows": windows, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}) == 0.5
+    # Thursday 02:00 UTC is Thursday in UTC, but Thursday local is also valid;
+    # Friday 16:00 UTC is Saturday local and must not match a weekday rule.
+    assert _get_token_base_cost(cast(ModelInfo, {**base, "off_peak_pricing": {"windows": windows, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}}), Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2), current_time=datetime(2026, 1, 2, 16, tzinfo=timezone.utc))[0] == 1.0
+    for bad in (None, True, 7, "not/a/zone", object()):
+        assert result({"windows": windows, "weekday_timezone": bad, "input_cost_per_token": 0.5}) == 1.0
+    assert result({"windows": [{"weekdays": [True], "hours_utc": ["01:00-04:00"]}], "input_cost_per_token": 0.5}) == 1.0
+    assert result({"windows": [{"weekdays": [1.5], "hours_utc": ["01:00-04:00"]}], "input_cost_per_token": 0.5}) == 1.0
+    assert result({"windows": [{"weekdays": [0], "hours_utc": ["01:00-04:00"]}], "input_cost_per_token": 0.5}) == 1.0
+    assert result({"windows": [{"weekdays": [8], "hours_utc": ["01:00-04:00"]}], "input_cost_per_token": 0.5}) == 1.0
+
+
+def test_deepseek_v4_maps_rates_and_byte_identity():
+    from pathlib import Path
+
+    root = Path(__file__).parents[4]
+    primary = root / "model_prices_and_context_window.json"
+    backup = root / "litellm/model_prices_and_context_window_backup.json"
+    assert primary.read_bytes() == backup.read_bytes()
+    maps = [json.loads(primary.read_text()), json.loads(backup.read_text())]
+    expected = {
+        "deepseek-v4-flash": (4.4e-7, 1.32e-6, 1.4e-8, 2.2e-7, 6.6e-7, 7e-9),
+        "deepseek-v4-pro": (1.32e-6, 3.96e-6, 4.4e-8, 6.6e-7, 1.98e-6, 2.2e-8),
+    }
+    for data in maps:
+        for prefix in ("", "deepseek/"):
+            for name, rates in expected.items():
+                item = data[prefix + name]
+                assert (item["input_cost_per_token"], item["output_cost_per_token"], item["cache_read_input_token_cost"]) == rates[:3]
+                off = item["off_peak_pricing"]
+                assert (off["input_cost_per_token"], off["output_cost_per_token"], off["cache_read_input_token_cost"]) == rates[3:]
+                assert off["weekday_timezone"] == "Asia/Shanghai"
+                assert off["windows"] == [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]}, {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]}]
