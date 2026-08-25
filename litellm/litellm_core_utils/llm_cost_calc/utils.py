@@ -269,13 +269,22 @@ def _is_within_off_peak_window(
 ) -> bool:
     """Return whether an aware/reference time is inside any UTC off-peak window."""
     reference: Final = current_time if current_time is not None else datetime.now(timezone.utc)
+    if not isinstance(reference, datetime):
+        return False
     now: Final = (
         reference.astimezone(timezone.utc)
         if reference.tzinfo is not None
         else reference.replace(tzinfo=timezone.utc)
     ).time()
-    windows: Final = (off_peak_hours_utc,) if isinstance(off_peak_hours_utc, str) else off_peak_hours_utc
+    if isinstance(off_peak_hours_utc, str):
+        windows: Sequence[object] = (off_peak_hours_utc,)
+    elif isinstance(off_peak_hours_utc, Sequence) and not isinstance(off_peak_hours_utc, (str, bytes)):
+        windows = off_peak_hours_utc
+    else:
+        return False
     for window in windows:
+        if not isinstance(window, str):
+            continue
         try:
             start_str, end_str = window.split("-")
             start = datetime.strptime(start_str.strip(), "%H:%M").time()
@@ -291,6 +300,8 @@ def _get_schedule_local_time(
     current_time: datetime | None, weekday_timezone: object
 ) -> datetime | None:
     reference: Final = current_time if current_time is not None else datetime.now(timezone.utc)
+    if not isinstance(reference, datetime):
+        return None
     aware_reference: Final = (
         reference if reference.tzinfo is not None else reference.replace(tzinfo=timezone.utc)
     )
@@ -325,7 +336,7 @@ def _is_within_scheduled_off_peak_window(
             continue
         if local.isoweekday() not in set(weekdays) or not isinstance(hours, (str, Sequence)):
             continue
-        if _is_within_off_peak_window(hours, local):
+        if _is_within_off_peak_window(hours, local.replace(tzinfo=timezone.utc)):
             return True
     return False
 
@@ -356,7 +367,7 @@ def _apply_off_peak_pricing(
     unset in off_peak_pricing falls back to the standard rate.
     """
     off_peak: Final = model_info.get("off_peak_pricing")
-    if not off_peak:
+    if not isinstance(off_peak, Mapping) or not off_peak:
         return prompt_base_cost, completion_base_cost, cache_read_cost
     hours_utc: Final = off_peak.get("hours_utc")
     windows: Final = off_peak.get("windows")
