@@ -3786,3 +3786,28 @@ def test_completion_cost_prices_anthropic_shaped_cache_read_tokens():
     )
 
     assert cost == pytest.approx(3 * 5e-6 + 4014 * 5e-7 + 5 * 3e-5, rel=1e-9)
+def test_deepseek_v4_scheduled_catalog_entries_are_synchronized():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).parents[2]
+    primary = json.loads((root / "model_prices_and_context_window.json").read_text())
+    backup = json.loads((root / "litellm/model_prices_and_context_window_backup.json").read_text())
+    keys = ("deepseek-v4-flash", "deepseek-v4-pro", "deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro")
+    expected_windows = [
+        {"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]},
+        {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]},
+    ]
+    for key in keys:
+        assert primary[key] == backup[key]
+        off_peak = primary[key]["off_peak_pricing"]
+        assert off_peak["weekday_timezone"] == "Asia/Shanghai"
+        assert off_peak["windows"] == expected_windows
+        assert set(off_peak) == {
+            "windows",
+            "weekday_timezone",
+            "input_cost_per_token",
+            "output_cost_per_token",
+            "cache_read_input_token_cost",
+        }
+
