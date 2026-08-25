@@ -4,6 +4,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypedDict, cast
 
@@ -263,27 +264,50 @@ def _get_tiered_base_costs(model_info: ModelInfo, usage: Usage) -> tuple[float, 
     )
 
 
-def _is_within_off_peak_window(off_peak_hours_utc: str | Sequence[str], current_time: datetime | None = None) -> bool:
-    """Return True if current_time (UTC, defaulting to now) falls inside any off-peak window.
-
-    off_peak_hours_utc is a "HH:MM-HH:MM" string in UTC, or a list of such strings for providers
-    with multiple daily windows (e.g. ["16:30-00:30", "04:00-06:00"]). A window may wrap past
-    midnight. The start is inclusive and the end is exclusive; malformed windows are ignored.
-    """
+def _is_within_off_peak_window(
+    off_peak_hours_utc: str | Sequence[str], current_time: datetime | None = None
+) -> bool:
+    """Return whether an aware/reference time is inside any UTC off-peak window."""
     reference: Final = current_time if current_time is not None else datetime.now(timezone.utc)
-    now: Final = (reference.astimezone(timezone.utc) if reference.tzinfo is not None else reference).time()
+    now: Final = (reference.astimezone(timezone.utc) if reference.tzinfo is not None else reference.replace(tzinfo=timezone.utc)).time()
     windows: Final = (off_peak_hours_utc,) if isinstance(off_peak_hours_utc, str) else off_peak_hours_utc
     for window in windows:
         try:
             start_str, end_str = window.split("-")
-            start = datetime.strptime(start_str.strip(), "%H:%M").replace(tzinfo=timezone.utc).time()
-            end = datetime.strptime(end_str.strip(), "%H:%M").replace(tzinfo=timezone.utc).time()
-        except (ValueError, AttributeError):
+            start = datetime.strptime(start_str.strip(), "%H:%M").time()
+            end = datetime.strptime(end_str.strip(), "%H:%M").time()
+        except (ValueError, AttributeError, TypeError):
             continue
-        if start <= end:
-            if start <= now < end:
-                return True
-        elif now >= start or now < end:
+        if start == end or (start <= end and start <= now < end) or (start > end and (now >= start or now < end)):
+            return True
+    return False
+
+
+def _is_within_scheduled_off_peak_window(
+    windows: object, weekday_timezone: object, current_time: datetime | None
+) -> bool:
+    if not isinstance(windows, Sequence) or isinstance(windows, (str, bytes)):
+        return False
+    reference = current_time if current_time is not None else datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+    try:
+        local = reference.astimezone(ZoneInfo(weekday_timezone if isinstance(weekday_timezone, str) else "UTC"))
+    except (ZoneInfoNotFoundError, ValueError):
+        local = reference.astimezone(timezone.utc)
+    for rule in windows:
+        if not isinstance(rule, Mapping):
+            continue
+        weekdays = rule.get("weekdays")
+        hours = rule.get("hours_utc")
+        if not isinstance(weekdays, Sequence) or isinstance(weekdays, (str, bytes)) or not isinstance(hours, (str, Sequence)):
+            continue
+        try:
+            if local.isoweekday() not in {int(day) for day in weekdays if not isinstance(day, bool)}:
+                continue
+        except (TypeError, ValueError):
+            continue
+        if _is_within_off_peak_window(hours, local):
             return True
     return False
 
@@ -317,7 +341,12 @@ def _apply_off_peak_pricing(
     if not off_peak:
         return prompt_base_cost, completion_base_cost, cache_read_cost
     hours_utc: Final = off_peak.get("hours_utc")
-    if not hours_utc or not _is_within_off_peak_window(hours_utc, current_time):
+    windows: Final = off_peak.get("windows")
+    weekday_timezone: Final = off_peak.get("weekday_timezone", "UTC")
+    in_window = _is_within_off_peak_window(hours_utc, current_time) if hours_utc else False
+    if windows:
+        in_window = in_window or _is_within_scheduled_off_peak_window(windows, weekday_timezone, current_time)
+    if not in_window:
         return prompt_base_cost, completion_base_cost, cache_read_cost
     return (
         _coerce_off_peak_rate(off_peak.get("input_cost_per_token"), prompt_base_cost),

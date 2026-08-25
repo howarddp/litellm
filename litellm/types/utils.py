@@ -195,6 +195,8 @@ class OffPeakPricing(TypedDict, total=False):
     """
 
     hours_utc: ReadOnly[str | Sequence[str]]
+    windows: ReadOnly[Sequence[Mapping[str, object]]]
+    weekday_timezone: ReadOnly[str]
     input_cost_per_token: ReadOnly[float]
     output_cost_per_token: ReadOnly[float]
     cache_read_input_token_cost: ReadOnly[float]
