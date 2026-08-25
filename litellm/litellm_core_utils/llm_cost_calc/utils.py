@@ -4,9 +4,9 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypedDict, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import litellm
 from litellm._logging import verbose_logger
@@ -278,7 +278,9 @@ def _is_within_off_peak_window(off_peak_hours_utc: str | Sequence[str], current_
     reference: Final = current_time if current_time is not None else datetime.now(timezone.utc)
     if not isinstance(reference, datetime):
         return False
-    now: Final = (reference.astimezone(timezone.utc) if reference.tzinfo is not None else reference.replace(tzinfo=timezone.utc)).time()
+    now: Final = (
+        reference.astimezone(timezone.utc) if reference.tzinfo is not None else reference.replace(tzinfo=timezone.utc)
+    ).time()
     if isinstance(off_peak_hours_utc, str):
         windows: Sequence[object] = (off_peak_hours_utc,)
     elif isinstance(off_peak_hours_utc, Sequence) and not isinstance(off_peak_hours_utc, (str, bytes)):
@@ -316,7 +318,9 @@ def _get_schedule_local_time(current_time: datetime | None, weekday_timezone: ob
     return aware_reference.astimezone(schedule_zone)
 
 
-def _is_within_scheduled_off_peak_window(windows: object, weekday_timezone: object, current_time: datetime | None) -> bool:
+def _is_within_scheduled_off_peak_window(
+    windows: object, weekday_timezone: object, current_time: datetime | None
+) -> bool:
     if not isinstance(windows, Sequence) or isinstance(windows, (str, bytes)):
         return False
     local: Final = _get_schedule_local_time(current_time, weekday_timezone)
@@ -333,7 +337,7 @@ def _is_within_scheduled_off_peak_window(windows: object, weekday_timezone: obje
             continue
         if local.isoweekday() not in set(weekdays) or not isinstance(hours, (str, Sequence)):
             continue
-        if _is_within_off_peak_window(hours, local):
+        if _is_within_off_peak_window(hours, current_time):
             return True
     return False
 

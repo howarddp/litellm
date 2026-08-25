@@ -3786,28 +3786,26 @@ def test_completion_cost_prices_anthropic_shaped_cache_read_tokens():
     )
 
     assert cost == pytest.approx(3 * 5e-6 + 4014 * 5e-7 + 5 * 3e-5, rel=1e-9)
+
 def test_deepseek_v4_scheduled_catalog_entries_are_synchronized():
     import json
     from pathlib import Path
 
     root = Path(__file__).parents[2]
-    primary = json.loads((root / "model_prices_and_context_window.json").read_text())
-    backup = json.loads((root / "litellm/model_prices_and_context_window_backup.json").read_text())
-    keys = ("deepseek-v4-flash", "deepseek-v4-pro", "deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro")
-    expected_windows = [
-        {"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]},
-        {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]},
-    ]
-    for key in keys:
-        assert primary[key] == backup[key]
-        off_peak = primary[key]["off_peak_pricing"]
-        assert off_peak["weekday_timezone"] == "Asia/Shanghai"
-        assert off_peak["windows"] == expected_windows
-        assert set(off_peak) == {
-            "windows",
-            "weekday_timezone",
-            "input_cost_per_token",
-            "output_cost_per_token",
-            "cache_read_input_token_cost",
-        }
+    primary_path = root / "model_prices_and_context_window.json"
+    backup_path = root / "litellm/model_prices_and_context_window_backup.json"
+    assert primary_path.read_bytes() == backup_path.read_bytes()
+    primary = json.loads(primary_path.read_text())
+    expected = {
+        "deepseek-v4-flash": (4.4e-7, 1.32e-6, 1.4e-8, 2.2e-7, 6.6e-7, 7e-9),
+        "deepseek-v4-pro": (1.32e-6, 3.96e-6, 4.4e-8, 6.6e-7, 1.98e-6, 2.2e-8),
+    }
+    for prefix in ("", "deepseek/"):
+        for name, rates in expected.items():
+            info = primary[prefix + name]
+            assert tuple(info[key] for key in ("input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost")) == rates[:3]
+            off_peak = info["off_peak_pricing"]
+            assert tuple(off_peak[key] for key in ("input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost")) == rates[3:]
+            assert off_peak["weekday_timezone"] == "Asia/Shanghai"
+            assert off_peak["windows"] == [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]}, {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]}]
 
