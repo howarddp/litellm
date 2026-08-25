@@ -283,29 +283,43 @@ def _is_within_off_peak_window(
     return False
 
 
+def _get_schedule_local_time(
+    current_time: datetime | None, weekday_timezone: object
+) -> datetime | None:
+    reference: Final = current_time if current_time is not None else datetime.now(timezone.utc)
+    aware_reference: Final = (
+        reference if reference.tzinfo is not None else reference.replace(tzinfo=timezone.utc)
+    )
+    if weekday_timezone is None:
+        schedule_zone: Final = timezone.utc
+    elif isinstance(weekday_timezone, str):
+        try:
+            schedule_zone = ZoneInfo(weekday_timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            return None
+    else:
+        return None
+    return aware_reference.astimezone(schedule_zone)
+
+
 def _is_within_scheduled_off_peak_window(
     windows: object, weekday_timezone: object, current_time: datetime | None
 ) -> bool:
     if not isinstance(windows, Sequence) or isinstance(windows, (str, bytes)):
         return False
-    reference = current_time if current_time is not None else datetime.now(timezone.utc)
-    if reference.tzinfo is None:
-        reference = reference.replace(tzinfo=timezone.utc)
-    try:
-        local = reference.astimezone(ZoneInfo(weekday_timezone if isinstance(weekday_timezone, str) else "UTC"))
-    except (ZoneInfoNotFoundError, ValueError):
-        local = reference.astimezone(timezone.utc)
+    local: Final = _get_schedule_local_time(current_time, weekday_timezone)
+    if local is None:
+        return False
     for rule in windows:
         if not isinstance(rule, Mapping):
             continue
-        weekdays = rule.get("weekdays")
-        hours = rule.get("hours_utc")
-        if not isinstance(weekdays, Sequence) or isinstance(weekdays, (str, bytes)) or not isinstance(hours, (str, Sequence)):
+        weekdays: Final = rule.get("weekdays")
+        hours: Final = rule.get("hours_utc")
+        if not isinstance(weekdays, Sequence) or isinstance(weekdays, (str, bytes)):
             continue
-        try:
-            if local.isoweekday() not in {int(day) for day in weekdays if not isinstance(day, bool)}:
-                continue
-        except (TypeError, ValueError):
+        if not all(type(day) is int and 1 <= day <= 7 for day in weekdays):
+            continue
+        if local.isoweekday() not in set(weekdays) or not isinstance(hours, (str, Sequence)):
             continue
         if _is_within_off_peak_window(hours, local):
             return True

@@ -4788,6 +4788,33 @@ def test_bedrock_batch_params_never_reach_the_provider():
         f"{sorted(f for f in bedrock_batch_litellm_params if batch_params.get(f) != configured[f])}"
     )
 
+
+def test_deepseek_v4_schedule_maps_are_identical():
+    from pathlib import Path
+
+    root = Path(__file__).parents[2]
+    canonical = json.loads((root / "model_prices_and_context_window.json").read_text())
+    backup = json.loads((root / "litellm/model_prices_and_context_window_backup.json").read_text())
+    assert canonical == backup
+    schedules = {
+        "deepseek-v4-flash": ((4.4e-7, 1.32e-6, 1.4e-8), (2.2e-7, 6.6e-7, 7e-9)),
+        "deepseek-v4-pro": ((1.32e-6, 3.96e-6, 4.4e-8), (6.6e-7, 1.98e-6, 2.2e-8)),
+    }
+    for prefix in ("", "deepseek/"):
+        for model, (peak, off_peak) in schedules.items():
+            info = canonical[prefix + model]
+            assert (info["input_cost_per_token"], info["output_cost_per_token"], info["cache_read_input_token_cost"]) == peak
+            schedule = info["off_peak_pricing"]
+            assert schedule["weekday_timezone"] == "Asia/Shanghai"
+            assert schedule["input_cost_per_token"] == off_peak[0]
+            assert schedule["output_cost_per_token"] == off_peak[1]
+            assert schedule["cache_read_input_token_cost"] == off_peak[2]
+            assert schedule["windows"] == [
+                {"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]},
+                {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]},
+            ]
+
+
     normalized = CredentialLiteLLMParams.model_validate(
         GenericLiteLLMParams(**kwargs).model_dump(exclude_none=True)
     ).model_dump(exclude_none=True)
