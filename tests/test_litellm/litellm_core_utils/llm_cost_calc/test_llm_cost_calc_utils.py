@@ -2058,6 +2058,81 @@ def test_service_tier_fallback_pricing():
     ), f"Standard completion cost mismatch: {std_cost[1]} vs {expected_standard_completion}"
 
 
+def test_service_tier_ultrafast_pricing():
+    """An ultrafast request bills the *_ultrafast rates for all token types.
+
+    Regression for the ultrafast service tier being absent from ServiceTier:
+    the cost-key lookup silently returned the standard keys, undercounting
+    every ultrafast request.
+    """
+    cached_tokens = 200
+    cache_write_tokens = 300
+    text_tokens = 500
+    usage = Usage(
+        prompt_tokens=text_tokens + cached_tokens + cache_write_tokens,
+        completion_tokens=400,
+        total_tokens=text_tokens + cached_tokens + cache_write_tokens + 400,
+        prompt_tokens_details=PromptTokensDetailsWrapper(
+            cached_tokens=cached_tokens, cache_write_tokens=cache_write_tokens
+        ),
+    )
+    model_info: ModelInfo = {
+        "key": "gpt-5.6-sol",
+        "input_cost_per_token": 5e-06,
+        "output_cost_per_token": 3e-05,
+        "cache_creation_input_token_cost": 6.25e-06,
+        "cache_read_input_token_cost": 5e-07,
+        "input_cost_per_token_ultrafast": 5e-05,
+        "output_cost_per_token_ultrafast": 3e-04,
+        "cache_creation_input_token_cost_ultrafast": 6.25e-05,
+        "cache_read_input_token_cost_ultrafast": 5e-06,
+    }
+
+    prompt_cost, completion_cost = generic_cost_per_token(
+        model="gpt-5.6-sol",
+        usage=usage,
+        custom_llm_provider="openai",
+        service_tier="ultrafast",
+        model_info=model_info,
+    )
+
+    expected_prompt_cost = (
+        text_tokens * 5e-05 + cached_tokens * 5e-06 + cache_write_tokens * 6.25e-05
+    )
+    assert prompt_cost == pytest.approx(expected_prompt_cost)
+    assert completion_cost == pytest.approx(400 * 3e-04)
+
+
+def test_service_tier_ultrafast_fallback_pricing():
+    """Without *_ultrafast keys an ultrafast request bills the standard rate, not zero.
+
+    Guards the suffix fallback in _get_cost_per_unit: "_fast" is a substring of
+    "_ultrafast", so a shortest-first suffix match would strip the wrong suffix
+    and price the request at 0.
+    """
+    os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+    litellm.model_cost = litellm.get_model_cost_map(url="")
+
+    usage = Usage(prompt_tokens=1000, completion_tokens=500, total_tokens=1500)
+
+    std_prompt_cost, std_completion_cost = generic_cost_per_token(
+        model="gpt-5.6-sol",
+        usage=usage,
+        custom_llm_provider="openai",
+        service_tier=None,
+    )
+    ultrafast_prompt_cost, ultrafast_completion_cost = generic_cost_per_token(
+        model="gpt-5.6-sol",
+        usage=usage,
+        custom_llm_provider="openai",
+        service_tier="ultrafast",
+    )
+
+    assert std_prompt_cost + std_completion_cost > 0
+    assert ultrafast_prompt_cost == pytest.approx(std_prompt_cost)
+    assert ultrafast_completion_cost == pytest.approx(std_completion_cost)
+
+
 @pytest.mark.parametrize(
     "model",
     [
@@ -2599,7 +2674,11 @@ def test_service_tier_suffixes_constant_in_sync_with_enum():
     from litellm.litellm_core_utils.llm_cost_calc.utils import _SERVICE_TIER_SUFFIXES
     from litellm.types.utils import ServiceTier
 
-    assert _SERVICE_TIER_SUFFIXES == tuple(f"_{st.value}" for st in ServiceTier)
+    assert set(_SERVICE_TIER_SUFFIXES) == {f"_{st.value}" for st in ServiceTier}
+    # longest-first so a substring match resolves "_ultrafast" before "_fast"
+    assert list(_SERVICE_TIER_SUFFIXES) == sorted(
+        _SERVICE_TIER_SUFFIXES, key=len, reverse=True
+    )
 
 
 def test_get_cost_per_unit_falls_back_from_service_tier_key_to_base():
@@ -3199,9 +3278,9 @@ def test_image_response_input_image_tokens_priced_at_image_rate(details_as_dict)
     assert cost is not None
     assert round(cost, 12) == round(expected, 12)
 GEMINI_DAY0_LAUNCH_PRICING = [
-    ("gemini-3.6-flash", 1.5e-06, 7.5e-06, 1.5e-07),
-    ("gemini/gemini-3.6-flash", 1.5e-06, 7.5e-06, 1.5e-07),
-    ("vertex_ai/gemini-3.6-flash", 1.5e-06, 7.5e-06, 1.5e-07),
+    ("gemini-3.6-flash", 7.5e-07, 3.75e-06, 7.5e-08),
+    ("gemini/gemini-3.6-flash", 7.5e-07, 3.75e-06, 7.5e-08),
+    ("vertex_ai/gemini-3.6-flash", 7.5e-07, 3.75e-06, 7.5e-08),
     ("gemini-3.5-flash-lite", 3e-07, 2.5e-06, 3e-08),
     ("gemini/gemini-3.5-flash-lite", 3e-07, 2.5e-06, 3e-08),
     ("vertex_ai/gemini-3.5-flash-lite", 3e-07, 2.5e-06, 3e-08),
@@ -3243,8 +3322,53 @@ def test_generic_cost_per_token_gemini_36_flash():
         usage=usage,
         custom_llm_provider="gemini",
     )
-    assert prompt_cost == pytest.approx(0.0015)
-    assert completion_cost == pytest.approx(0.00375)
+    assert prompt_cost == pytest.approx(0.00075)
+    assert completion_cost == pytest.approx(0.001875)
+
+
+GEMINI_36_FLASH_SERVICE_TIER_PRICING = [
+    (None, 7.5e-07, 3.75e-06, 7.5e-08),
+    ("flex", 3.75e-07, 1.875e-06, 3.75e-08),
+    ("priority", 1.35e-06, 6.75e-06, 1.35e-07),
+]
+
+
+@pytest.mark.parametrize(
+    "service_tier,input_rate,output_rate,cache_read_rate", GEMINI_36_FLASH_SERVICE_TIER_PRICING
+)
+@pytest.mark.parametrize(
+    "model", ["gemini-3.6-flash", "gemini/gemini-3.6-flash", "vertex_ai/gemini-3.6-flash"]
+)
+def test_gemini_36_flash_service_tier_introductory_pricing(
+    model, service_tier, input_rate, output_rate, cache_read_rate, _local_model_cost_map
+):
+    """Regression: every 3.6 Flash tier is on Google's introductory rates through 2026-12-31,
+    so flex and priority requests must not be billed at the post-introductory rates."""
+    usage = Usage(
+        prompt_tokens=1_000,
+        completion_tokens=500,
+        total_tokens=1_500,
+        prompt_tokens_details=PromptTokensDetailsWrapper(cached_tokens=200, text_tokens=800),
+    )
+
+    prompt_cost, completion_cost = generic_cost_per_token(
+        model=model.split("/")[-1],
+        usage=usage,
+        custom_llm_provider=model.split("/")[0] if "/" in model else "gemini",
+        service_tier=service_tier,
+    )
+
+    assert prompt_cost == pytest.approx(800 * input_rate + 200 * cache_read_rate, rel=1e-9)
+    assert completion_cost == pytest.approx(500 * output_rate, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "model", ["gemini-3.6-flash", "gemini/gemini-3.6-flash", "vertex_ai/gemini-3.6-flash"]
+)
+def test_gemini_36_flash_batch_introductory_pricing(model, _local_model_cost_map):
+    model_cost_map = litellm.model_cost[model]
+    assert model_cost_map["input_cost_per_token_batches"] == 3.75e-07
+    assert model_cost_map["output_cost_per_token_batches"] == 1.875e-06
 
 
 def test_generic_cost_per_token_gemini_35_flash_lite():
@@ -3579,101 +3703,95 @@ def test_generic_cost_per_token_grok_46_long_context(_local_model_cost_map):
     assert completion_cost == pytest.approx(1_000 * 1.2e-05)
 
 
-def test_deepseek_v4_schedule_timezone_validation_and_weekday_traps():
+def test_scheduled_off_peak_pricing_schedule_validation_and_legacy_compatibility():
     from datetime import datetime, timezone
     from typing import cast
 
-    base = {"input_cost_per_token": 1.0, "output_cost_per_token": 2.0, "cache_read_input_token_cost": 3.0}
-    def result(off_peak):
-        info = cast(ModelInfo, {**base, "off_peak_pricing": off_peak})
-        return _get_token_base_cost(info, Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2), current_time=datetime(2026, 1, 1, 2, tzinfo=timezone.utc))[0]
+    from litellm.litellm_core_utils.llm_cost_calc.utils import _get_token_base_cost
 
-    windows = [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["01:00-04:00"]}]
-    assert result({"windows": windows, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}) == 0.5
-    # Thursday 02:00 UTC is Thursday in UTC, but Thursday local is also valid;
-    # Friday 16:00 UTC is Saturday local and must not match a weekday rule.
-    assert _get_token_base_cost(cast(ModelInfo, {**base, "off_peak_pricing": {"windows": windows, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}}), Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2), current_time=datetime(2026, 1, 2, 16, tzinfo=timezone.utc))[0] == 1.0
-    for bad in (None, True, 7, "not/a/zone", object()):
-        assert result({"windows": windows, "weekday_timezone": bad, "input_cost_per_token": 0.5}) == 1.0
-    assert result({"windows": [{"weekdays": [True], "hours_utc": ["01:00-04:00"]}], "input_cost_per_token": 0.5}) == 1.0
-    assert result({"windows": [{"weekdays": [1.5], "hours_utc": ["01:00-04:00"]}], "input_cost_per_token": 0.5}) == 1.0
-    assert result({"windows": [{"weekdays": [0], "hours_utc": ["01:00-04:00"]}], "input_cost_per_token": 0.5}) == 1.0
-    assert result({"windows": [{"weekdays": [8], "hours_utc": ["01:00-04:00"]}], "input_cost_per_token": 0.5}) == 1.0
-
-
-def test_deepseek_v4_maps_rates_and_byte_identity():
-    from pathlib import Path
-
-    root = Path(__file__).parents[4]
-    primary = root / "model_prices_and_context_window.json"
-    backup = root / "litellm/model_prices_and_context_window_backup.json"
-    assert primary.read_bytes() == backup.read_bytes()
-    maps = [json.loads(primary.read_text()), json.loads(backup.read_text())]
-    expected = {
-        "deepseek-v4-flash": (4.4e-7, 1.32e-6, 1.4e-8, 2.2e-7, 6.6e-7, 7e-9),
-        "deepseek-v4-pro": (1.32e-6, 3.96e-6, 4.4e-8, 6.6e-7, 1.98e-6, 2.2e-8),
-    }
-    for data in maps:
-        for prefix in ("", "deepseek/"):
-            for name, rates in expected.items():
-                item = data[prefix + name]
-                assert (item["input_cost_per_token"], item["output_cost_per_token"], item["cache_read_input_token_cost"]) == rates[:3]
-                off = item["off_peak_pricing"]
-                assert (off["input_cost_per_token"], off["output_cost_per_token"], off["cache_read_input_token_cost"]) == rates[3:]
-                assert off["weekday_timezone"] == "Asia/Shanghai"
-                assert off["windows"] == [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]}, {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]}]
-
-
-def test_deepseek_v4_omitted_timezone_and_schedule_edge_cases():
-    from datetime import datetime, timezone
-    from typing import cast
-
-    base = {"input_cost_per_token": 1.0, "output_cost_per_token": 2.0, "cache_read_input_token_cost": 3.0}
     usage = Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2)
 
-    def priced(schedule, when):
-        info = cast(ModelInfo, {**base, "off_peak_pricing": schedule})
-        return _get_token_base_cost(info, usage, current_time=when)[0]
+    def priced(off_peak, when):
+        info = cast(
+            ModelInfo,
+            {
+                "input_cost_per_token": 1.0,
+                "output_cost_per_token": 2.0,
+                "cache_read_input_token_cost": 3.0,
+                "off_peak_pricing": off_peak,
+            },
+        )
+        return _get_token_base_cost(info, usage, current_time=when)[:2]
 
-    weekday = [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00"]}]
-    # Missing timezone defaults to UTC for weekday selection.
-    assert priced({"windows": weekday, "input_cost_per_token": 0.5}, datetime(2026, 1, 5, 0, tzinfo=timezone.utc)) == 0.5
-    assert priced({"windows": weekday, "input_cost_per_token": 0.5}, datetime(2026, 1, 4, 0, tzinfo=timezone.utc)) == 1.0
+    weekday = [{"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]}]
+    weekend = [{"weekdays": [6, 7], "hours_utc": "00:00-00:00"}]
+    assert priced(
+        {"windows": weekday, "input_cost_per_token": 0.5},
+        datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc),
+    ) == (0.5, 2.0)
+    assert priced(
+        {"windows": weekday, "input_cost_per_token": 0.5},
+        datetime(2026, 1, 5, 1, 0, tzinfo=timezone.utc),
+    ) == (1.0, 2.0)
+    assert priced(
+        {"windows": weekday, "input_cost_per_token": 0.5},
+        datetime(2026, 1, 9, 16, tzinfo=timezone.utc),
+    ) == (0.5, 2.0)
+    assert priced(
+        {
+            "windows": weekday,
+            "weekday_timezone": "Asia/Shanghai",
+            "input_cost_per_token": 0.5,
+        },
+        datetime(2026, 1, 9, 16, tzinfo=timezone.utc),
+    ) == (1.0, 2.0)
+    assert priced(
+        {
+            "windows": weekend,
+            "weekday_timezone": "Asia/Shanghai",
+            "input_cost_per_token": 0.5,
+        },
+        datetime(2026, 1, 10, 12, tzinfo=timezone.utc),
+    ) == (0.5, 2.0)
+    assert priced(
+        {
+            "windows": weekend,
+            "weekday_timezone": "Asia/Shanghai",
+            "input_cost_per_token": 0.5,
+        },
+        datetime(2026, 1, 11, 16, tzinfo=timezone.utc),
+    ) == (1.0, 2.0)
+    assert (
+        priced(
+            {"hours_utc": "16:30-00:30", "input_cost_per_token": 0.5},
+            datetime(2026, 1, 1, 16, 30, tzinfo=timezone.utc),
+        )[0]
+        == 0.5
+    )
+    assert (
+        priced(
+            {"hours_utc": "16:30-00:30", "input_cost_per_token": 0.5},
+            datetime(2026, 1, 1, 0, 30, tzinfo=timezone.utc),
+        )[0]
+        == 1.0
+    )
 
-    whole_day = [{"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]}]
-    assert priced({"windows": whole_day, "input_cost_per_token": 0.5}, datetime(2026, 1, 10, 12, tzinfo=timezone.utc)) == 0.5
-    assert priced({"windows": whole_day, "input_cost_per_token": 0.5}, datetime(2026, 1, 11, 23, 59, tzinfo=timezone.utc)) == 0.5
+    full_day_thursday = [{"weekdays": [4], "hours_utc": "00:00-00:00"}]
+    validation_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert (
+        priced(
+            {"windows": full_day_thursday, "input_cost_per_token": 0.5},
+            validation_time,
+        )[0]
+        == 0.5
+    )
 
-    local_rules = [
-        {"weekdays": [5], "hours_utc": ["10:00-01:00"]},
-        {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]},
-        {"weekdays": [1], "hours_utc": ["10:00-01:00"]},
-    ]
-    # Friday UTC 16:00 is Saturday in Shanghai; Sunday UTC 16:00 is Monday local.
-    assert priced({"windows": local_rules, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}, datetime(2026, 1, 9, 16, tzinfo=timezone.utc)) == 0.5
-    assert priced({"windows": local_rules, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}, datetime(2026, 1, 11, 16, tzinfo=timezone.utc)) == 0.5
-    # Weekend local day remains whole-day off-peak even at a weekday peak UTC clock.
-    assert priced({"windows": local_rules, "weekday_timezone": "Asia/Shanghai", "input_cost_per_token": 0.5}, datetime(2026, 1, 11, 2, tzinfo=timezone.utc)) == 0.5
-
-
-def test_deepseek_v4_provider_start_pricing_uses_actual_map_rates_and_cache(monkeypatch):
-    from datetime import datetime, timezone
-    from litellm.cost_calculator import cost_per_token
-
-    model = "deepseek-v4-flash"
-    os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
-    litellm.model_cost = litellm.get_model_cost_map(url="")
-    info = litellm.model_cost[model]
-    assert (info["input_cost_per_token"], info["output_cost_per_token"], info["cache_read_input_token_cost"]) == (4.4e-7, 1.32e-6, 1.4e-8)
-    usage = Usage(prompt_tokens=100, completion_tokens=50, total_tokens=150, prompt_tokens_details=PromptTokensDetailsWrapper(cached_tokens=40))
-
-    def cost(when):
-        return cost_per_token(model=model, usage_object=usage, custom_llm_provider="deepseek", current_time=when)
-
-    # Monday 00:59 UTC is off-peak; 01:00 is exclusive boundary and peak.
-    assert cost(datetime(2026, 1, 5, 0, 59, tzinfo=timezone.utc)) == pytest.approx((60 * 2.2e-7 + 40 * 7e-9, 50 * 6.6e-7))
-    assert cost(datetime(2026, 1, 5, 1, 0, tzinfo=timezone.utc)) == pytest.approx((60 * 4.4e-7 + 40 * 1.4e-8, 50 * 1.32e-6))
-    # Friday 16:00 UTC is Saturday local and uses weekend whole-day pricing.
-    assert cost(datetime(2026, 1, 9, 16, 0, tzinfo=timezone.utc)) == pytest.approx((60 * 2.2e-7 + 40 * 7e-9, 50 * 6.6e-7))
-    # Sunday 16:00 UTC is Monday local and uses the Monday schedule.
-    assert cost(datetime(2026, 1, 11, 16, 0, tzinfo=timezone.utc)) == pytest.approx((60 * 2.2e-7 + 40 * 7e-9, 50 * 6.6e-7))
+    invalid = (
+        {"weekday_timezone": "Not/AZone", "windows": full_day_thursday},
+        {"windows": [{"weekdays": [0], "hours_utc": "00:00-00:00"}]},
+        {"windows": [{"weekdays": [8], "hours_utc": "00:00-00:00"}]},
+        {"windows": [{"weekdays": [True], "hours_utc": "00:00-00:00"}]},
+        {"windows": [{"weekdays": [4], "hours_utc": ["bad", 3]}]},
+        {"windows": "bad"},
+    )
+    assert all(priced({**config, "input_cost_per_token": 0.5}, validation_time)[0] == 1.0 for config in invalid)

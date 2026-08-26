@@ -4,9 +4,9 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypedDict, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import litellm
 from litellm._logging import verbose_logger
@@ -44,14 +44,18 @@ _VALID_DATA_RESIDENCIES: Final = frozenset(r.value for r in DataResidency)
 
 # Pre-resolved service-tier cost-key suffixes (e.g. "_priority"). Used per
 # request in the cost-calc path, so the f-strings are built once here instead
-# of being rebuilt for every model_info key on every call.
-_SERVICE_TIER_SUFFIXES: Final[tuple[str, ...]] = tuple(f"_{st.value}" for st in ServiceTier)
+# of being rebuilt for every model_info key on every call. Longest-first so a
+# substring match resolves "_ultrafast" before "_fast".
+_SERVICE_TIER_SUFFIXES: Final[tuple[str, ...]] = tuple(
+    sorted((f"_{st.value}" for st in ServiceTier), key=len, reverse=True)
+)
 
 _SERVICE_TIER_TO_COST_KEY_SUFFIX: Final[Mapping[str, str]] = MappingProxyType(
     {
         ServiceTier.FLEX.value: ServiceTier.FLEX.value,
         ServiceTier.PRIORITY.value: ServiceTier.PRIORITY.value,
         ServiceTier.FAST.value: ServiceTier.PRIORITY.value,
+        ServiceTier.ULTRAFAST.value: ServiceTier.ULTRAFAST.value,
     }
 )
 
@@ -193,7 +197,7 @@ def _get_service_tier_cost_key(base_key: str, service_tier: str | None) -> str:
 
     Args:
         base_key: The base cost key (e.g., "input_cost_per_token")
-        service_tier: The service tier ("flex", "priority", "fast", or None for standard)
+        service_tier: The service tier ("flex", "priority", "fast", "ultrafast", or None for standard)
 
     Returns:
         str: The cost key to use (e.g., "input_cost_per_token_flex" or "input_cost_per_token")
@@ -264,17 +268,18 @@ def _get_tiered_base_costs(model_info: ModelInfo, usage: Usage) -> tuple[float, 
     )
 
 
-def _is_within_off_peak_window(
-    off_peak_hours_utc: str | Sequence[str], current_time: datetime | None = None
-) -> bool:
-    """Return whether an aware/reference time is inside any UTC off-peak window."""
+def _is_within_off_peak_window(off_peak_hours_utc: str | Sequence[str], current_time: datetime | None = None) -> bool:
+    """Return True if current_time (UTC, defaulting to now) falls inside any off-peak window.
+
+    off_peak_hours_utc is a "HH:MM-HH:MM" string in UTC, or a list of such strings for providers
+    with multiple daily windows (e.g. ["16:30-00:30", "04:00-06:00"]). A window may wrap past
+    midnight. The start is inclusive and the end is exclusive; malformed windows are ignored.
+    """
     reference: Final = current_time if current_time is not None else datetime.now(timezone.utc)
     if not isinstance(reference, datetime):
         return False
     now: Final = (
-        reference.astimezone(timezone.utc)
-        if reference.tzinfo is not None
-        else reference.replace(tzinfo=timezone.utc)
+        reference.astimezone(timezone.utc) if reference.tzinfo is not None else reference.replace(tzinfo=timezone.utc)
     ).time()
     if isinstance(off_peak_hours_utc, str):
         windows: Sequence[object] = (off_peak_hours_utc,)
@@ -287,8 +292,8 @@ def _is_within_off_peak_window(
             continue
         try:
             start_str, end_str = window.split("-")
-            start = datetime.strptime(start_str.strip(), "%H:%M").time()
-            end = datetime.strptime(end_str.strip(), "%H:%M").time()
+            start = datetime.strptime(start_str.strip(), "%H:%M").replace(tzinfo=timezone.utc).time()
+            end = datetime.strptime(end_str.strip(), "%H:%M").replace(tzinfo=timezone.utc).time()
         except (ValueError, AttributeError, TypeError):
             continue
         if start == end or (start <= end and start <= now < end) or (start > end and (now >= start or now < end)):
@@ -296,15 +301,11 @@ def _is_within_off_peak_window(
     return False
 
 
-def _get_schedule_local_time(
-    current_time: datetime | None, weekday_timezone: object
-) -> datetime | None:
+def _get_schedule_local_time(current_time: datetime | None, weekday_timezone: object) -> datetime | None:
     reference: Final = current_time if current_time is not None else datetime.now(timezone.utc)
     if not isinstance(reference, datetime):
         return None
-    aware_reference: Final = (
-        reference if reference.tzinfo is not None else reference.replace(tzinfo=timezone.utc)
-    )
+    aware_reference: Final = reference if reference.tzinfo is not None else reference.replace(tzinfo=timezone.utc)
     if weekday_timezone is None:
         schedule_zone: Final = timezone.utc
     elif isinstance(weekday_timezone, str):
@@ -336,7 +337,7 @@ def _is_within_scheduled_off_peak_window(
             continue
         if local.isoweekday() not in set(weekdays) or not isinstance(hours, (str, Sequence)):
             continue
-        if _is_within_off_peak_window(hours, local):
+        if _is_within_off_peak_window(hours, current_time):
             return True
     return False
 

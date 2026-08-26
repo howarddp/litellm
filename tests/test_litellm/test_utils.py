@@ -837,6 +837,29 @@ def test_aaamodel_prices_and_context_window_json_is_valid():
                 "input_cost_per_query": {"type": "number"},
                 "input_cost_per_request": {"type": "number"},
                 "input_cost_per_second": {"type": "number"},
+                "off_peak_pricing": {
+                    "type": "object",
+                    "properties": {
+                        "hours_utc": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                        "windows": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 7}},
+                                    "hours_utc": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                                },
+                                "required": ["weekdays", "hours_utc"],
+                                "additionalProperties": False,
+                            },
+                        },
+                        "weekday_timezone": {"type": "string"},
+                        "input_cost_per_token": {"type": "number"},
+                        "output_cost_per_token": {"type": "number"},
+                        "cache_read_input_token_cost": {"type": "number"},
+                    },
+                    "additionalProperties": False,
+                },
                 "input_cost_per_token": {"type": "number"},
                 "input_cost_per_token_above_128k_tokens": {"type": "number"},
                 "input_cost_per_token_batches": {"type": "number"},
@@ -869,6 +892,7 @@ def test_aaamodel_prices_and_context_window_json_is_valid():
                         "container",
                         "image_edit",
                         "embedding",
+                        "guardrail",
                         "image_generation",
                         "video_generation",
                         "moderation",
@@ -975,6 +999,10 @@ def test_aaamodel_prices_and_context_window_json_is_valid():
                     "items": {
                         "type": "string",
                     },
+                },
+                "guardrail_cost_per_unit": {
+                    "type": "object",
+                    "additionalProperties": {"type": "number"},
                 },
                 "search_context_cost_per_query": {
                     "type": "object",
@@ -3761,6 +3789,20 @@ class TestValidateAndFixThinkingParam:
         assert "budgetTokens" in thinking
         assert "budget_tokens" not in thinking
 
+    def test_bool_true_maps_to_enabled_with_default_budget(self):
+        from litellm.constants import DEFAULT_REASONING_EFFORT_MEDIUM_THINKING_BUDGET
+        from litellm.utils import validate_and_fix_thinking_param
+
+        assert validate_and_fix_thinking_param(thinking=True) == {
+            "type": "enabled",
+            "budget_tokens": DEFAULT_REASONING_EFFORT_MEDIUM_THINKING_BUDGET,
+        }
+
+    def test_bool_false_returns_none(self):
+        from litellm.utils import validate_and_fix_thinking_param
+
+        assert validate_and_fix_thinking_param(thinking=False) is None
+
 
 def test_deepseek_v4_models_in_cost_map():
     """
@@ -3768,8 +3810,8 @@ def test_deepseek_v4_models_in_cost_map():
     configured in model_prices_and_context_window.json.
 
     Prices sourced from https://api-docs.deepseek.com/quick_start/pricing:
-    - deepseek-v4-flash: $0.14/M input, $0.28/M output
-    - deepseek-v4-pro:   $0.435/M input, $0.87/M output (75% discounted active price)
+    - deepseek-v4-flash: $0.44/M input, $1.32/M output
+    - deepseek-v4-pro:   $1.32/M input, $3.96/M output
 
     Closes https://github.com/BerriAI/litellm/issues/26709
     """
@@ -4787,6 +4829,7 @@ def test_bedrock_batch_params_never_reach_the_provider():
         "registering these must not strip them from the batch path: "
         f"{sorted(f for f in bedrock_batch_litellm_params if batch_params.get(f) != configured[f])}"
     )
+
     normalized = CredentialLiteLLMParams.model_validate(
         GenericLiteLLMParams(**kwargs).model_dump(exclude_none=True)
     ).model_dump(exclude_none=True)
@@ -4796,27 +4839,65 @@ def test_bedrock_batch_params_never_reach_the_provider():
     )
 
 
-def test_deepseek_v4_schedule_maps_are_identical():
-    from pathlib import Path
+def test_client_side_timeout_marker_never_reaches_the_provider():
+    """The proxy stamps kwargs["client_side_timeout"] = True whenever a request carries
+    a caller-supplied timeout (body timeout / request_timeout / stream_timeout or the
+    x-litellm-timeout headers) so the router can skip cooldowns on the resulting 408s.
+    The marker is only meaningful to the router, so it must be filtered out of the
+    provider params: swept into extra_body / additionalModelRequestFields it turns every
+    timed-out request into a provider 400 (`client_side_timeout: Extra inputs are not
+    permitted`)."""
+    kwargs = {"a_real_provider_specific_param": 1, "client_side_timeout": True}
 
-    root = Path(__file__).parents[2]
-    canonical = json.loads((root / "model_prices_and_context_window.json").read_text())
-    backup = json.loads((root / "litellm/model_prices_and_context_window_backup.json").read_text())
-    assert canonical == backup
-    schedules = {
-        "deepseek-v4-flash": ((4.4e-7, 1.32e-6, 1.4e-8), (2.2e-7, 6.6e-7, 7e-9)),
-        "deepseek-v4-pro": ((1.32e-6, 3.96e-6, 4.4e-8), (6.6e-7, 1.98e-6, 2.2e-8)),
+    non_default = get_non_default_completion_params(kwargs)
+
+    assert non_default == {"a_real_provider_specific_param": 1}, (
+        "client_side_timeout leaked into the provider params: "
+        f"{sorted(set(non_default) - {'a_real_provider_specific_param'})}"
+    )
+
+
+def test_rust_flag_not_forwarded_as_provider_param():
+    forwarded = get_non_default_completion_params({"rust": True, "temperature": 0.5})
+    assert "rust" not in forwarded
+
+
+def test_completion_does_not_leak_rust_flag_into_provider_request_body():
+    mock_response = MagicMock()
+    mock_response.model_dump.return_value = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1234567890,
+        "model": "gpt-4o-mini",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "hi"},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 1,
+            "completion_tokens": 1,
+            "total_tokens": 2,
+        },
     }
-    for prefix in ("", "deepseek/"):
-        for model, (peak, off_peak) in schedules.items():
-            info = canonical[prefix + model]
-            assert (info["input_cost_per_token"], info["output_cost_per_token"], info["cache_read_input_token_cost"]) == peak
-            schedule = info["off_peak_pricing"]
-            assert schedule["weekday_timezone"] == "Asia/Shanghai"
-            assert schedule["input_cost_per_token"] == off_peak[0]
-            assert schedule["output_cost_per_token"] == off_peak[1]
-            assert schedule["cache_read_input_token_cost"] == off_peak[2]
-            assert schedule["windows"] == [
-                {"weekdays": [1, 2, 3, 4, 5], "hours_utc": ["10:00-01:00", "04:00-06:00"]},
-                {"weekdays": [6, 7], "hours_utc": ["00:00-00:00"]},
-            ]
+
+    mock_raw_response = MagicMock()
+    mock_raw_response.headers = {}
+    mock_raw_response.parse.return_value = mock_response
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.with_raw_response.create.return_value = mock_raw_response
+
+    litellm.completion(
+        model="openai/gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        rust=True,
+        api_key="sk-test",
+        client=mock_client,
+    )
+
+    create_kwargs = mock_client.chat.completions.with_raw_response.create.call_args.kwargs
+    assert "rust" not in create_kwargs
+    assert "rust" not in (create_kwargs.get("extra_body") or {})

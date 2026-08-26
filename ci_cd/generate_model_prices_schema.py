@@ -31,6 +31,29 @@ EXTRA_BOOLEAN_KEYS = frozenset(
 )
 
 OBJECT_KEYS: dict[str, JsonSchema] = {
+    "off_peak_pricing": {
+        "type": "object",
+        "properties": {
+            "hours_utc": {"oneOf": [{"type": "string"}, {"type": "array", "items": STRING}]},
+            "windows": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 7}},
+                        "hours_utc": {"oneOf": [{"type": "string"}, {"type": "array", "items": STRING}]},
+                    },
+                    "required": ["weekdays", "hours_utc"],
+                    "additionalProperties": False,
+                },
+            },
+            "weekday_timezone": STRING,
+            "input_cost_per_token": NONNEG_NUMBER,
+            "output_cost_per_token": NONNEG_NUMBER,
+            "cache_read_input_token_cost": NONNEG_NUMBER,
+        },
+        "additionalProperties": False,
+    },
     "search_context_cost_per_query": {
         "type": "object",
         "description": "USD cost per web search query, keyed by search context size.",
@@ -40,6 +63,11 @@ OBJECT_KEYS: dict[str, JsonSchema] = {
             "search_context_size_high": NONNEG_NUMBER,
         },
         "additionalProperties": False,
+    },
+    "guardrail_cost_per_unit": {
+        "type": "object",
+        "description": "USD cost per billable guardrail unit, keyed by the provider's usage counter name (e.g. Bedrock's contentPolicyUnits).",
+        "additionalProperties": NONNEG_NUMBER,
     },
     "metadata": {
         "type": "object",
