@@ -5,6 +5,7 @@ from itertools import groupby
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, TypeAlias, TypedDict, Union, cast
 
+from pydantic import BaseModel
 from typing_extensions import ReadOnly, Required
 
 from litellm._logging import verbose_logger
@@ -736,19 +737,21 @@ class ChunkProcessor:
 
     @staticmethod
     def _extract_usage_chunk(chunk: "_UsageBearingChunk | ModelResponse | ModelResponseStream") -> Usage | None:
-        usage_chunk: Usage | None = None
-        if hasattr(chunk, "usage") and chunk.usage is not None:
-            usage_chunk = chunk.usage
-        elif "usage" in chunk:
-            usage_chunk = chunk["usage"]
-        elif (isinstance(chunk, ModelResponse) or isinstance(chunk, ModelResponseStream)) and hasattr(
-            chunk, "_hidden_params"
-        ):
-            usage_chunk = chunk._hidden_params.get("usage", None)
+        if isinstance(chunk, Mapping):
+            raw_usage: object | None = chunk.get("usage")
+        else:
+            raw_usage = getattr(chunk, "usage", None)
 
-        if isinstance(usage_chunk, dict):
-            return Usage(**usage_chunk)
-        return usage_chunk
+        if raw_usage is None and isinstance(chunk, (ModelResponse, ModelResponseStream)):
+            raw_usage = chunk._hidden_params.get("usage", None)
+
+        if isinstance(raw_usage, Usage):
+            return raw_usage
+        if isinstance(raw_usage, BaseModel):
+            return Usage.model_validate(raw_usage.model_dump())
+        if isinstance(raw_usage, Mapping):
+            return Usage.model_validate(raw_usage)
+        return None
 
     def _calculate_usage_per_chunk(
         self,

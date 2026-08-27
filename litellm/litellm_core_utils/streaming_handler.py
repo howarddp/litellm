@@ -1604,8 +1604,11 @@ class CustomStreamWrapper:
 
                 self.tool_call = True
 
-            if hasattr(chunk, "usage") and chunk.usage is not None:
-                model_response.usage = chunk.usage
+            chunk_usage: Final = getattr(chunk, "usage", None)
+            if chunk_usage is not None:
+                normalized_usage: Final = _normalize_usage(chunk_usage)
+                if normalized_usage is not None:
+                    model_response.usage = normalized_usage
 
             ## RETURN ARG
             result: Final = self.return_processed_chunk_logic(
@@ -2436,6 +2439,23 @@ def _coerce_token_details(
     if isinstance(raw, details_type):
         return raw
     return details_type(**(raw if isinstance(raw, dict) else raw.model_dump()))
+
+
+def _normalize_usage(usage: object) -> Usage | None:
+    """
+    Normalize provider SDK usage models before streaming aggregation.
+
+    LiteLLM's stream aggregators use dict-style membership checks that are only
+    reliable on LiteLLM's Usage type. Without normalization, OpenAI-compatible
+    CompletionUsage objects silently lose provider token counts and cache details.
+    """
+    if isinstance(usage, Usage):
+        return usage
+    if isinstance(usage, BaseModel):
+        return Usage.model_validate(usage.model_dump())
+    if isinstance(usage, Mapping):
+        return Usage.model_validate(usage)
+    return None
 
 
 def calculate_total_usage(chunks: list[ModelResponse]) -> Usage:

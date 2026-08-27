@@ -1607,6 +1607,74 @@ async def test_openrouter_streaming_cost_after_finish_reason(logging_obj: Loggin
 
 
 @pytest.mark.asyncio
+async def test_openai_compatible_usage_on_chunk_with_non_empty_choices(
+    logging_obj: Logging,
+):
+    """Preserve provider usage and cached tokens on a final chunk with choices.
+
+    Command Code returns OpenAI SDK CompletionUsage on a final streaming chunk
+    that still contains a content-free choice. Without normalization, LiteLLM
+    falls back to local token counting and drops prompt cache details.
+    """
+    from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
+    from openai.types.completion_usage import CompletionUsage, PromptTokensDetails
+
+    def _chunk(choices: list[dict], usage: CompletionUsage | None) -> ChatCompletionChunk:
+        return ChatCompletionChunk(
+            id="chatcmpl-commandcode",
+            created=1742056047,
+            model="deepseek/deepseek-v4-flash",
+            object="chat.completion.chunk",
+            choices=choices,
+            usage=usage,
+        )
+
+    upstream_usage = CompletionUsage(
+        completion_tokens=8,
+        prompt_tokens=1798,
+        total_tokens=1806,
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=1792),
+    )
+    completion_stream = ModelResponseListIterator(
+        model_responses=[
+            _chunk(
+                [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": "OK"},
+                    }
+                ],
+                None,
+            ),
+            _chunk(
+                [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                None,
+            ),
+            _chunk([{"index": 0, "delta": {}}], upstream_usage),
+        ]
+    )
+    response = CustomStreamWrapper(
+        completion_stream=completion_stream,
+        model="deepseek/deepseek-v4-flash",
+        custom_llm_provider="openai",
+        logging_obj=logging_obj,
+        stream_options={"include_usage": True},
+    )
+
+    collected_chunks = [chunk async for chunk in response]
+    usage = litellm.stream_chunk_builder(
+        collected_chunks,
+        messages=[{"role": "user", "content": "cache test"}],
+    ).usage
+
+    assert usage.prompt_tokens == 1798
+    assert usage.completion_tokens == 8
+    assert usage.total_tokens == 1806
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 1792
+
+
+@pytest.mark.asyncio
 async def test_openrouter_streaming_usage_only_chunk_without_stream_options():
     """
     Regression: OpenRouter's post-finish chunk has `choices: []`. When the caller did not
