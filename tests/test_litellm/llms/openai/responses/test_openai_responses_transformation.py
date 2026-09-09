@@ -28,6 +28,74 @@ class TestOpenAIResponsesAPIConfig:
         self.model = "gpt-4o"
         self.logging_obj = MagicMock()
 
+    def test_transform_response_api_response_defaults_missing_created_at(self):
+        raw_response = httpx.Response(
+            status_code=200,
+            json={
+                "id": "resp_missing_created_at",
+                "model": self.model,
+                "object": "response",
+                "output": [],
+                "status": "completed",
+            },
+        )
+        before = int(time.time())
+
+        result = self.config.transform_response_api_response(
+            model=self.model,
+            raw_response=raw_response,
+            logging_obj=self.logging_obj,
+        )
+
+        assert before <= result.created_at <= int(time.time())
+
+    def test_transform_compact_response_api_response_defaults_missing_created_at(self):
+        raw_response = httpx.Response(
+            status_code=200,
+            json={
+                "id": "resp_compact_missing_created_at",
+                "model": self.model,
+                "object": "response",
+                "output": [],
+                "status": "completed",
+            },
+        )
+        before = int(time.time())
+
+        result = self.config.transform_compact_response_api_response(
+            raw_response=raw_response,
+            logging_obj=self.logging_obj,
+        )
+
+        assert before <= result.created_at <= int(time.time())
+
+    def test_transform_streaming_response_defaults_missing_created_at(self):
+        completed_chunk = {
+            "type": "response.completed",
+            "response": {
+                "id": "resp_stream_missing_created_at",
+                "model": self.model,
+                "object": "response",
+                "output": [],
+                "status": "completed",
+                "usage": {
+                    "input_tokens": 11,
+                    "output_tokens": 7,
+                    "total_tokens": 18,
+                },
+            },
+        }
+        before = int(time.time())
+
+        result = self.config.transform_streaming_response(
+            model=self.model,
+            parsed_chunk=completed_chunk,
+            logging_obj=self.logging_obj,
+        )
+
+        assert isinstance(result.response, ResponsesAPIResponse)
+        assert before <= result.response.created_at <= int(time.time())
+
     def test_map_openai_params(self):
         """Test that parameters are correctly mapped"""
         test_params = {"input": "Hello world", "temperature": 0.7, "stream": True}
@@ -1817,71 +1885,3 @@ class TestFlattenToolSchemaCombinatorsWiring:
 
         assert result["tools"][0] is opaque_tool
         assert "anyOf" not in result["tools"][1]["parameters"]
-
-        def test_transform_response_api_response_defaults_missing_created_at(self):
-            raw_response = httpx.Response(
-                status_code=200,
-                json={
-                    "id": "resp_missing_created_at",
-                    "model": self.model,
-                    "object": "response",
-                    "output": [],
-                    "status": "completed",
-                },
-            )
-            before = int(time.time())
-
-            result = self.config.transform_response_api_response(
-                model=self.model,
-                raw_response=raw_response,
-                logging_obj=self.logging_obj,
-            )
-
-            assert before <= result.created_at <= int(time.time())
-
-        def test_transform_compact_response_api_response_defaults_missing_created_at(self):
-            raw_response = httpx.Response(
-                status_code=200,
-                json={
-                    "id": "resp_compact_missing_created_at",
-                    "model": self.model,
-                    "object": "response",
-                    "output": [],
-                    "status": "completed",
-                },
-            )
-            before = int(time.time())
-
-            result = self.config.transform_compact_response_api_response(
-                raw_response=raw_response,
-                logging_obj=self.logging_obj,
-            )
-
-            assert before <= result.created_at <= int(time.time())
-
-        def test_transform_streaming_response_defaults_missing_created_at(self):
-            completed_chunk = {
-                "type": "response.completed",
-                "response": {
-                    "id": "resp_stream_missing_created_at",
-                    "model": self.model,
-                    "object": "response",
-                    "output": [],
-                    "status": "completed",
-                    "usage": {
-                        "input_tokens": 11,
-                        "output_tokens": 7,
-                        "total_tokens": 18,
-                    },
-                },
-            }
-            before = int(time.time())
-
-            result = self.config.transform_streaming_response(
-                model=self.model,
-                parsed_chunk=completed_chunk,
-                logging_obj=self.logging_obj,
-            )
-
-            assert isinstance(result.response, ResponsesAPIResponse)
-            assert before <= result.response.created_at <= int(time.time())
