@@ -15,11 +15,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-
 from litellm import Router
 from litellm.types.llms.openai import (
     ResponseAPIUsage,
     ResponseCompletedEvent,
+    ResponseFailedEvent,
+    ResponseIncompleteEvent,
     ResponsesAPIResponse,
     ResponsesAPIStreamEvents,
 )
@@ -114,6 +115,58 @@ def test_extract_partial_responses_usage_bridge_iterator_no_completed_response()
     # No chat chunks collected yet and no completed_response → must return
     # None instead of raising AttributeError.
     assert Router._extract_partial_responses_usage(iterator) is None
+
+
+def _make_sparse_terminal_event(event_model, event_type):
+    """Build the model_construct() stand-in OpenAIResponsesAPIConfig produces
+    when a provider's terminal event fails nested validation.
+
+    The outer event is a real pydantic model, but ``response`` stays the raw
+    dict from the wire payload — exactly the shape that made
+    ``completed.response.usage`` raise AttributeError.
+    """
+    return event_model.model_construct(
+        type=event_type,
+        response={"id": "resp_1", "status": "failed", "output": None},
+    )
+
+
+@pytest.mark.parametrize(
+    "event_model, event_type",
+    [
+        (ResponseFailedEvent, ResponsesAPIStreamEvents.RESPONSE_FAILED),
+        (ResponseIncompleteEvent, ResponsesAPIStreamEvents.RESPONSE_INCOMPLETE),
+    ],
+)
+def test_extract_partial_responses_usage_sparse_terminal_event_returns_none(
+    event_model, event_type
+):
+    """Regression: a terminal event whose nested response failed validation is
+    kept as a model_construct() stand-in, so ``response`` is a plain dict and
+    ``response.usage`` raises AttributeError.
+
+    The caller reads this before its own try block, so raising replaced the
+    provider's real error with "500 'dict' object has no attribute 'usage'"
+    and skipped the fallback chain entirely. Sparse usage is optional here, so
+    recovery must degrade to None.
+    """
+    source = MagicMock()
+    source.completed_response = _make_sparse_terminal_event(event_model, event_type)
+
+    assert Router._extract_partial_responses_usage(source) is None
+
+
+def test_extract_partial_responses_usage_dict_usage_returns_none():
+    """A stand-in event whose ``usage`` is a raw dict is not ResponseAPIUsage
+    shaped, so it must not be handed to _combine_responses_fallback_usage."""
+    event = ResponseFailedEvent.model_construct(
+        type=ResponsesAPIStreamEvents.RESPONSE_FAILED,
+        response={"id": "resp_1", "usage": {"input_tokens": 1}},
+    )
+    source = MagicMock()
+    source.completed_response = event
+
+    assert Router._extract_partial_responses_usage(source) is None
 
 
 # -------- _combine_responses_fallback_usage --------
@@ -509,3 +562,74 @@ async def test_aresponses_client_error_event_skips_fallback():
 
     assert exc_info.value.status_code == 400
     mock_fallback.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_aresponses_sparse_terminal_event_still_reaches_fallback():
+    """Regression end-to-end: a mid-stream error whose iterator holds a sparse
+    model_construct() terminal event must still hand control to the fallback
+    chain.
+
+    The partial-usage recovery ran outside the fallback try block, so its
+    AttributeError escaped _aresponses_streaming_iterator and buried the real
+    provider error — the caller saw a 500 about a dict attribute instead of the
+    upstream failure, and no fallback deployment was ever attempted.
+    """
+    import litellm
+    from litellm.exceptions import MidStreamFallbackError
+
+    router = _make_router()
+
+    class _SparseTerminalSource:
+        def __init__(self) -> None:
+            self.completed_response = _make_sparse_terminal_event(
+                ResponseFailedEvent, ResponsesAPIStreamEvents.RESPONSE_FAILED
+            )
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise MidStreamFallbackError(
+                message="Response API in-stream error",
+                model="gpt-5.6-sol",
+                llm_provider="openai",
+                original_exception=litellm.APIError(
+                    status_code=500,
+                    message="Response API in-stream error",
+                    llm_provider="openai",
+                    model="gpt-5.6-sol",
+                ),
+                generated_content="",
+                is_pre_first_chunk=True,
+            )
+
+    fallback_event = _make_completed_event(1, 1, 2)
+
+    class _FallbackStream:
+        def __init__(self) -> None:
+            self._done = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self._done:
+                raise StopAsyncIteration
+            self._done = True
+            return fallback_event
+
+    wrapped = await router._aresponses_streaming_iterator(
+        response=_SparseTerminalSource(),
+        initial_kwargs={"model": "primary", "input": "original question"},
+    )
+
+    with patch.object(
+        router,
+        "async_function_with_fallbacks_common_utils",
+        new=AsyncMock(return_value=_FallbackStream()),
+    ) as mock_fallback:
+        collected = [ev async for ev in wrapped]
+
+    assert collected == [fallback_event]
+    mock_fallback.assert_awaited_once()
