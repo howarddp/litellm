@@ -2627,12 +2627,21 @@ class Router:
         # Native path: completed_response is set only if RESPONSE_COMPLETED
         # arrived before the error (uncommon mid-stream but worth checking).
         # Already ResponseAPIUsage-shaped — return as-is.
+        #
+        # A provider whose terminal event fails validation is kept as a
+        # model_construct() stand-in by transform_streaming_response, so
+        # ``response`` (and ``usage``) may still be the raw dict. The isinstance
+        # check above only narrows the outer event, so read both attributes
+        # defensively: recoverable usage is optional here, and raising would
+        # replace the provider's real error and skip the fallback chain.
         completed: Final = source_iterator.completed_response
         if isinstance(
             completed,
             (ResponseCompletedEvent, ResponseFailedEvent, ResponseIncompleteEvent),
         ):
-            return completed.response.usage
+            completed_response: Final = getattr(completed, "response", None)
+            completed_usage: Final = getattr(completed_response, "usage", None)
+            return completed_usage if isinstance(completed_usage, ResponseAPIUsage) else None
         return None
 
     @staticmethod
@@ -2666,11 +2675,15 @@ class Router:
             (ResponseCompletedEvent, ResponseFailedEvent, ResponseIncompleteEvent),
         ):
             return
-        response: Final = fallback_item.response
-        if response.usage is None:
+        # Same model_construct() stand-in risk as _extract_partial_responses_usage:
+        # the isinstance check only narrows the outer event, so `response` and
+        # `usage` may still be raw dicts. Without recoverable usage there is
+        # nothing to merge, so leave the fallback event untouched.
+        response: Final = getattr(fallback_item, "response", None)
+        fb: Final = getattr(response, "usage", None)
+        if not isinstance(fb, ResponseAPIUsage):
             return
 
-        fb: Final = response.usage
         response.usage = ResponseAPIUsage(
             input_tokens=(partial_usage.input_tokens or 0) + (fb.input_tokens or 0),
             output_tokens=(partial_usage.output_tokens or 0) + (fb.output_tokens or 0),
