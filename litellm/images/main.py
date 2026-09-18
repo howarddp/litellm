@@ -797,6 +797,22 @@ def image_edit(
 
             model_response: Final = ImageResponse()
 
+            # The custom-provider path used to hand `kwargs` straight to the handler, but the
+            # OpenAI image-edit params (`n`, `size`, `quality`, ...) are named parameters and
+            # never appear in `kwargs` — so every one of them was invisible to the handler and
+            # e.g. `n=2` returned a single image. Merge the named params back in (the same set
+            # `image_generation` maps for these providers), keeping the caller's values
+            # authoritative.
+            custom_optional_params: Final[dict[str, Any]] = {
+                "n": n,
+                "quality": quality,
+                "response_format": response_format,
+                "size": size,
+                "user": user,
+                **kwargs,
+            }
+            custom_optional_params = {k: v for k, v in custom_optional_params.items() if v is not None}
+
             if _is_async:
                 async_custom_client: AsyncHTTPHandler | None = None
                 if kwargs.get("client") is not None and isinstance(kwargs.get("client"), AsyncHTTPHandler):
@@ -809,7 +825,7 @@ def image_edit(
                     model_response=model_response,
                     api_key=kwargs.get("api_key"),
                     api_base=kwargs.get("api_base"),
-                    optional_params=kwargs,
+                    optional_params=custom_optional_params,
                     logging_obj=litellm_logging_obj,
                     timeout=timeout,
                     client=async_custom_client,
@@ -826,7 +842,7 @@ def image_edit(
                     model_response=model_response,
                     api_key=kwargs.get("api_key"),
                     api_base=kwargs.get("api_base"),
-                    optional_params=kwargs,
+                    optional_params=custom_optional_params,
                     logging_obj=litellm_logging_obj,
                     timeout=timeout,
                     client=custom_client,

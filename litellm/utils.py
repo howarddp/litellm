@@ -3370,6 +3370,13 @@ def get_optional_params_image_gen(
         custom_llm_provider == "openai"
         or custom_llm_provider == "azure"
         or custom_llm_provider in litellm.openai_compatible_providers
+        # Custom providers registered via `litellm_settings.custom_provider_map` have no
+        # provider config of their own, so they receive `optional_params` verbatim, the same
+        # way the OpenAI-compatible path does. Without this branch they fell through to the
+        # generic one below, which only re-adds params *outside* `openai_params` — so every
+        # standard OpenAI image param (`n`, `size`, `quality`, `response_format`, ...) was
+        # silently dropped and the handler never saw the caller's request shape.
+        or custom_llm_provider in litellm._custom_providers
     ):
         optional_params = non_default_params
     elif custom_llm_provider == "bedrock":
