@@ -133,7 +133,7 @@ class TestResponseShaping:
         assert response.data[0].url == "https://example.com/a.png"
 
     def test_empty_data_raises_rather_than_returning_a_blank_image(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="no image data"):
             _to_response(_payload(data=[]), ImageResponse())
 
     def test_hidden_params_from_model_response_are_preserved(self):
@@ -158,7 +158,7 @@ class TestImageInputHandling:
         assert _as_bytes(io.BytesIO(_PNG_1PX)) == _PNG_1PX
 
     def test_unsupported_type_raises(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="unsupported image input type"):
             _as_bytes(12345)
 
 
@@ -240,7 +240,7 @@ class TestProviderRequests:
     async def test_edit_without_an_image_is_rejected(self):
         handler = GrokImageLLM()
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="at least one input image"):
             await handler.aimage_edit(
                 model="grok-imagine-image-2.0",
                 image=[],
@@ -337,9 +337,7 @@ class TestRealLitellmDispatch:
         assert response.data[0].b64_json
 
     @pytest.mark.asyncio
-    async def test_edit_routes_to_handler_without_usage_validation_error(
-        self, registered_provider
-    ):
+    async def test_edit_routes_to_handler_without_usage_validation_error(self, registered_provider):
         """The original bug: this raised 500 APIConnectionError ValidationError."""
         response = await litellm.aimage_edit(
             model=f"{GROK_PROVIDER}/grok-imagine-image-2.0",
