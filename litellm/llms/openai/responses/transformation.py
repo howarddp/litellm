@@ -837,7 +837,7 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
                 additional_args={"complete_input_dict": {}},
             )
             raw_response_json: Final = _RAW_RESPONSE_JSON.validate_python(raw_response.json())
-            raw_response_json["created_at"] = safe_convert_created_field(raw_response_json["created_at"])
+            raw_response_json["created_at"] = safe_convert_created_field(raw_response_json.get("created_at"))
         except Exception:
             raise OpenAIError(message=raw_response.text, status_code=raw_response.status_code)
         raw_response_headers: Final = dict(raw_response.headers)
@@ -917,6 +917,10 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
                 parsed_chunk["error"]["code"] = "unknown_error"
         except Exception:
             verbose_logger.debug("Failed to coalesce error.code in parsed_chunk")
+
+        response = parsed_chunk.get("response")
+        if isinstance(response, dict) and "created_at" not in response:
+            parsed_chunk = {**parsed_chunk, "response": {**response, "created_at": safe_convert_created_field(None)}}
 
         try:
             return event_pydantic_model(**parsed_chunk)
@@ -1260,7 +1264,7 @@ class OpenAIResponsesAPIConfig(BaseResponsesAPIConfig):
                 additional_args={"complete_input_dict": {}},
             )
             raw_response_json: Final = _RAW_RESPONSE_JSON.validate_python(raw_response.json())
-            raw_response_json["created_at"] = safe_convert_created_field(raw_response_json["created_at"])
+            raw_response_json["created_at"] = safe_convert_created_field(raw_response_json.get("created_at"))
         except Exception:
             raise OpenAIError(message=raw_response.text, status_code=raw_response.status_code)
         raw_response_headers: Final = dict(raw_response.headers)

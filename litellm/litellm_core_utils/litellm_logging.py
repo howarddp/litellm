@@ -4729,15 +4729,19 @@ class Logging(LiteLLMLoggingBaseClass):
             result,
             (ResponseCompletedEvent, ResponseIncompleteEvent, ResponseFailedEvent),
         ):
+            response = result.response
+            if isinstance(response, dict):
+                # Supply omitted fields, but let validation reject explicitly invalid values.
+                response = ResponsesAPIResponse.model_validate({"output": [], "created_at": int(time.time()), **response})
             ## return unified Usage object
-            if isinstance(result.response.usage, ResponseAPIUsage):
-                set_response_cost_in_hidden_params(result.response, result.response.usage.cost)
+            if isinstance(response.usage, ResponseAPIUsage):
+                set_response_cost_in_hidden_params(response, response.usage.cost)
                 transformed_usage: Final = ResponseAPILoggingUtils.transform_response_api_usage_to_chat_usage(
-                    result.response.usage
+                    response.usage
                 )
                 # Set as dict instead of Usage object so model_dump() serializes it correctly
                 setattr(
-                    result.response,
+                    response,
                     "usage",
                     (
                         transformed_usage.model_dump()
@@ -4745,7 +4749,7 @@ class Logging(LiteLLMLoggingBaseClass):
                         else dict(transformed_usage)
                     ),
                 )
-            return result.response
+            return response
         elif isinstance(result, InteractionsAPIStreamingResponse):
             return self._assemble_completed_interaction_response(result)
         else:
