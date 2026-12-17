@@ -10,7 +10,7 @@ import os
 import ssl
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import suppress
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Optional, Protocol
 from urllib.parse import urlsplit
@@ -51,6 +51,80 @@ _AZURE_OPENAI_INIT_PARAMS: Final[tuple[str, ...]] = _get_client_init_params(Azur
 
 
 _OPENAI_API_HOST: Final[str] = "api.openai.com"
+_OPENCODE_GO_BASE_PATH: Final = "/inference/go/openai/v1"
+_OPENCODE_GO_PATHS: Final = frozenset(
+    (_OPENCODE_GO_BASE_PATH, f"{_OPENCODE_GO_BASE_PATH}/responses", f"{_OPENCODE_GO_BASE_PATH}/chat/completions")
+)
+
+
+def with_opencode_go_session(
+    url: str,
+    headers: Mapping[str, str | bytes],
+    *,
+    get_default_headers: Callable[[], Mapping[str, str]] | None = None,
+) -> dict[str, str | bytes]:  # mutable-ok: provider request headers
+    """Derive the Go cache-routing header without changing the caller's headers."""
+    outbound: Final = dict(headers)
+    try:
+        target: Final = urlsplit(url)
+    except ValueError:
+        return outbound
+    if (
+        target.scheme != "https"
+        or target.netloc.lower() not in {"opencode.ai", "opencode.ai:443"}
+        or target.path.rstrip("/") not in _OPENCODE_GO_PATHS
+        or target.query
+        or target.fragment
+    ):
+        return outbound
+
+    default_headers: Final = get_default_headers() if get_default_headers is not None else {}
+    effective: Final[dict[str, str | bytes]] = {key.lower(): value for key, value in default_headers.items()}
+    effective.update({key.lower(): value for key, value in headers.items()})
+    session_id: Final = effective.get("x-session-id")
+    if "x-opencode-session" not in effective and isinstance(session_id, (str, bytes)) and session_id.strip():
+        session_bytes: Final = session_id.encode("utf-8") if isinstance(session_id, str) else session_id
+        outbound["x-opencode-session"] = hashlib.sha256(session_bytes).hexdigest()
+    return outbound
+
+
+_GO_CHAT_VISITED: Final = "litellm.opencode_go_chat_session"
+_GO_CHAT_BASE_URL: Final = f"https://opencode.ai{_OPENCODE_GO_BASE_PATH}"
+_GO_CHAT_URL: Final = f"{_GO_CHAT_BASE_URL}/chat/completions"
+
+
+def _guard_opencode_go_chat_session(request: httpx.Request) -> None:
+    header: Final = "x-opencode-session"
+    if _GO_CHAT_VISITED in request.extensions:
+        # HTTPX copies extensions and headers when it builds a redirect. Never
+        # derive on a later hop, and strip only the value this hook added.
+        derived: Final = request.extensions[_GO_CHAT_VISITED]
+        if derived is not None and request.headers.get(header) == derived:
+            del request.headers[header]
+        request.extensions[_GO_CHAT_VISITED] = None
+        return
+
+    request.extensions[_GO_CHAT_VISITED] = None
+    url: Final = str(request.url)
+    if request.method == "POST" and url == _GO_CHAT_URL and header not in request.headers:
+        # HTTPX has already merged the client's defaults and per-request headers.
+        value: Final = with_opencode_go_session(url, request.headers).get(header)
+        if isinstance(value, str):
+            request.headers[header] = value
+            request.extensions[_GO_CHAT_VISITED] = value
+
+
+async def _async_guard_opencode_go_chat_session(request: httpx.Request) -> None:
+    _guard_opencode_go_chat_session(request)
+
+
+def add_opencode_go_chat_session_guard(base_url: httpx.URL, http_client: httpx.Client | httpx.AsyncClient) -> None:
+    """Install on a new, privately owned SDK transport before it is cached."""
+    if str(base_url).rstrip("/") == _GO_CHAT_BASE_URL:
+        if isinstance(http_client, httpx.AsyncClient):
+            http_client.event_hooks["request"].append(_async_guard_opencode_go_chat_session)
+        else:
+            http_client.event_hooks["request"].append(_guard_opencode_go_chat_session)
 
 
 class _ModelDumpable(Protocol):

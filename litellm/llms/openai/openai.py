@@ -57,6 +57,7 @@ from .chat.o_series_transformation import OpenAIOSeriesConfig
 from .common_utils import (
     BaseOpenAILLM,
     OpenAIError,
+    add_opencode_go_chat_session_guard,
     build_output_token_limit_response,
     drop_params_from_unprocessable_entity_error,
     is_openai_backed_api_base,
@@ -491,12 +492,18 @@ class OpenAIChatCompletion(BaseLLM, BaseOpenAILLM):
                     )
                 )
 
+            owns_http_client: Final = self.owns_wrapped_http_client(http_client)
+            # Derivation is only supported on LiteLLM's own Go SDK transport.
+            # Caller-injected SDKs and process-wide HTTPX sessions stay untouched.
+            if owns_http_client and http_client is not None:
+                add_opencode_go_chat_session_guard(_new_client.base_url, http_client)
+
             ## SAVE CACHE KEY
             self.set_cached_openai_client(
                 openai_client=_new_client,
                 client_initialization_params=client_initialization_params,
                 client_type="openai",
-                litellm_owned_client=self.owns_wrapped_http_client(http_client),
+                litellm_owned_client=owns_http_client,
             )
             return _new_client
 

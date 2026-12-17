@@ -833,6 +833,7 @@ class AsyncHTTPHandler:
         logging_obj: LiteLLMLoggingObject | None = None,
         files: RequestFiles | None = None,
         content: _RequestContent | None = None,
+        follow_redirects: bool | None = None,
     ):
         start_time: Final = time.time()
         try:
@@ -853,7 +854,11 @@ class AsyncHTTPHandler:
                 files=files,
                 content=request_content,
             )
-            response: Final = await self.client.send(req, stream=stream)
+            response: Final = await self.client.send(
+                req,
+                stream=stream,
+                follow_redirects=follow_redirects if follow_redirects is not None else USE_CLIENT_DEFAULT,
+            )
             if stream:
                 anchor_handler_to(response, self)
             response.raise_for_status()
@@ -874,6 +879,7 @@ class AsyncHTTPHandler:
                     headers=headers,
                     stream=stream,
                     content=content,
+                    follow_redirects=follow_redirects,
                 )
             finally:
                 await new_client.aclose()
@@ -1103,6 +1109,7 @@ class AsyncHTTPHandler:
         headers: dict | None = None,
         stream: bool = False,
         content: _RequestContent | None = None,
+        follow_redirects: bool | None = None,
     ):
         """
         Making request for a single connection client.
@@ -1121,7 +1128,11 @@ class AsyncHTTPHandler:
             headers=headers,
             content=request_content,
         )
-        response: Final = await client.send(req, stream=stream)
+        response: Final = await client.send(
+            req,
+            stream=stream,
+            follow_redirects=follow_redirects if follow_redirects is not None else USE_CLIENT_DEFAULT,
+        )
         response.raise_for_status()
         return response
 
@@ -1532,6 +1543,7 @@ class HTTPHandler:
         files: dict | RequestFiles | None = None,
         content: _RequestContent | None = None,
         logging_obj: LiteLLMLoggingObject | None = None,
+        follow_redirects: bool | None = None,
     ):
         try:
             # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
@@ -1560,7 +1572,11 @@ class HTTPHandler:
                     files=files,
                     content=request_content,
                 )
-            response: Final = self.client.send(req, stream=stream)
+            response: Final = self.client.send(
+                req,
+                stream=stream,
+                follow_redirects=follow_redirects if follow_redirects is not None else USE_CLIENT_DEFAULT,
+            )
             if stream:
                 anchor_handler_to(response, self)
             response.raise_for_status()

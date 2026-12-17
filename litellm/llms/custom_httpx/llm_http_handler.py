@@ -124,6 +124,7 @@ from litellm.llms.custom_httpx.http_handler import (
     header_value,
 )
 from litellm.llms.custom_httpx.stream_close import aiter_bytes_then_close
+from litellm.llms.openai.common_utils import with_opencode_go_session
 from litellm.responses.streaming_iterator import (
     BaseResponsesAPIStreamingIterator,
     MockResponsesAPIStreamingIterator,
@@ -2783,6 +2784,16 @@ class BaseLLMHTTPHandler:
             api_base=litellm_params.api_base,
             litellm_params=dict(litellm_params),
         )
+        outbound_headers: Final = with_opencode_go_session(
+            api_base, headers, get_default_headers=lambda: sync_httpx_client.client.headers
+        )
+        # HTTPX would otherwise forward the synthesized header on redirects.
+        redirect_options: Final = (
+            {"follow_redirects": False}
+            if "x-opencode-session" in outbound_headers and "x-opencode-session" not in headers
+            else {}
+        )
+        headers = outbound_headers
 
         data = responses_api_provider_config.transform_responses_api_request(
             model=model,
@@ -2855,6 +2866,7 @@ class BaseLLMHTTPHandler:
                     timeout=timeout or float(response_api_optional_request_params.get("timeout", 0)),
                     stream=stream,
                     **body_kwargs,
+                    **redirect_options,
                 )
                 if caller_requested_stream:
                     if fake_stream is True:
@@ -2886,6 +2898,7 @@ class BaseLLMHTTPHandler:
                     headers=headers,
                     timeout=timeout or float(response_api_optional_request_params.get("timeout", 0)),
                     **body_kwargs,
+                    **redirect_options,
                 )
         except Exception as e:
             raise self._handle_error(
@@ -2981,6 +2994,15 @@ class BaseLLMHTTPHandler:
             api_base=litellm_params.api_base,
             litellm_params=dict(litellm_params),
         )
+        outbound_headers: Final = with_opencode_go_session(
+            api_base, headers, get_default_headers=lambda: async_httpx_client.client.headers
+        )
+        redirect_options: Final = (
+            {"follow_redirects": False}
+            if "x-opencode-session" in outbound_headers and "x-opencode-session" not in headers
+            else {}
+        )
+        headers = outbound_headers
 
         data = await responses_api_provider_config.async_transform_responses_api_request(
             model=model,
@@ -3053,6 +3075,7 @@ class BaseLLMHTTPHandler:
                     stream=stream,
                     logging_obj=logging_obj,
                     **body_kwargs,
+                    **redirect_options,
                 )
 
                 if caller_requested_stream:
@@ -3086,6 +3109,7 @@ class BaseLLMHTTPHandler:
                     timeout=timeout or float(response_api_optional_request_params.get("timeout", 0)),
                     logging_obj=logging_obj,
                     **body_kwargs,
+                    **redirect_options,
                 )
 
         except Exception as e:
