@@ -3167,3 +3167,130 @@ def test_an_image_answer_without_an_image_is_not_counted_as_a_deployment_failure
     record_failure(router, model_id, exception)
 
     assert get_deployment_failures_for_current_minute(router, model_id) == counted
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "expected_cls"),
+    (
+        pytest.param(
+            400,
+            (
+                '{"type":"error","error":{"type":"invalid_request_error","message":'
+                '"claude refusal (cyber): Claude\'s cryptanalysis classifiers flagged this message."}}'
+            ),
+            litellm.ContentPolicyViolationError,
+            id="direct_cpa_claude_refusal_400",
+        ),
+        pytest.param(
+            400,
+            (
+                '{"type":"error","error":{"type":"invalid_request_error","message":'
+                '"litellm.BadRequestError: AnthropicException - '
+                '{\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"invalid_request_error\\",'
+                '\\"message\\":\\"claude refusal (cyber): flagged\\"}}"}}'
+            ),
+            litellm.ContentPolicyViolationError,
+            id="nested_tecoai_claude_refusal_400",
+        ),
+        pytest.param(
+            400,
+            (
+                '{"type":"error","error":{"type":"invalid_request_error","message":'
+                '"Your credit balance is too low to access the Anthropic API."}}'
+            ),
+            litellm.BadRequestError,
+            id="account_credit_400_stays_bad_request",
+        ),
+        pytest.param(
+            500,
+            '{"type":"error","error":{"type":"api_error","message":"claude refusal upstream 500"}}',
+            litellm.InternalServerError,
+            id="non_400_not_misclassified_as_content_policy",
+        ),
+    ),
+)
+def test_anthropic_claude_refusal_exception_mapping(
+    status_code: int, body: str, expected_cls: type[Exception]
+) -> None:
+    from litellm.litellm_core_utils.exception_mapping_utils import exception_type
+    from litellm.llms.anthropic.common_utils import AnthropicError
+
+    with pytest.raises(Exception) as exc_info:  # noqa: PT011
+        exception_type(
+            model="claude-opus-5-6",
+            original_exception=AnthropicError(status_code=status_code, message=body),
+            custom_llm_provider="anthropic",
+        )
+
+    mapped: Final = exc_info.value
+    assert type(mapped) is expected_cls
+    assert mapped.status_code == status_code
+
+
+@pytest.mark.asyncio
+async def test_anthropic_claude_refusal_does_not_cooldown_deployment_with_bad_request_policy() -> None:
+    from litellm.litellm_core_utils.exception_mapping_utils import exception_type
+    from litellm.llms.anthropic.common_utils import AnthropicError
+    from litellm.router_utils.cooldown_handlers import set_cooldown_deployments
+
+    model_id: Final = "anthropic-oauth-1-claude-opus-5-6"
+    router: Final = Router(
+        model_list=[
+            {
+                "model_name": "claude-opus-5-6",
+                "litellm_params": {"model": "anthropic/claude-opus-5-6", "api_key": "test-key"},
+                "model_info": {
+                    "id": model_id,
+                    "cooldown_time": 7200,
+                    "allowed_fails_policy": {
+                        "RateLimitErrorAllowedFails": 2,
+                        "BadRequestErrorAllowedFails": 2,
+                    },
+                },
+            }
+        ]
+    )
+
+    refusal_body: Final = (
+        '{"type":"error","error":{"type":"invalid_request_error",'
+        '"message":"claude refusal (cyber): flagged"}}'
+    )
+    with pytest.raises(litellm.ContentPolicyViolationError) as refusal_info:
+        exception_type(
+            model="claude-opus-5-6",
+            original_exception=AnthropicError(status_code=400, message=refusal_body),
+            custom_llm_provider="anthropic",
+        )
+    refusal_exc: Final = refusal_info.value
+    for _ in range(5):
+        set_cooldown_deployments(
+            litellm_router_instance=router,
+            deployment=model_id,
+            original_exception=refusal_exc,
+            exception_status=400,
+        )
+
+    assert model_id not in get_cooldown_deployments(router, None)
+    assert router.cache.get_cache(f"deployment:{model_id}:allowed_fails:BadRequestError") is None
+
+    account_body: Final = (
+        '{"type":"error","error":{"type":"invalid_request_error",'
+        '"message":"Your credit balance is too low"}}'
+    )
+    with pytest.raises(litellm.BadRequestError) as account_info:
+        exception_type(
+            model="claude-opus-5-6",
+            original_exception=AnthropicError(status_code=400, message=account_body),
+            custom_llm_provider="anthropic",
+        )
+    account_exc: Final = account_info.value
+    assert type(account_exc) is litellm.BadRequestError
+    for _ in range(3):
+        set_cooldown_deployments(
+            litellm_router_instance=router,
+            deployment=model_id,
+            original_exception=account_exc,
+            exception_status=400,
+        )
+
+    assert model_id in get_cooldown_deployments(router, None)

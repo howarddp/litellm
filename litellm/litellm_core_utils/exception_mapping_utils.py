@@ -685,7 +685,10 @@ def _map_anthropic_exception(
             model=model,
             llm_provider="anthropic",
         )
-    if "content filtering policy" in error_str:
+    if "content filtering policy" in error_str or (
+        getattr(original_exception, "status_code", None) in (None, 400, "400")
+        and "claude refusal" in error_str.lower()
+    ):
         raise ContentPolicyViolationError(
             message=f"AnthropicError - {error_str}",
             model=model,
